@@ -1,397 +1,222 @@
-import { get, onValue, ref, runTransaction, set } from 'firebase/database'
+import { child, get, onValue, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database'
 import { db } from './firebase'
 import {
-  cleanPlayerName,
-  initializeOnlineIdentity,
-  normalizeRoomCode,
-  randomRoomCode,
-  requireOnlineIdentity,
+  cleanPlayerName, initializeOnlineIdentity, normalizeRoomCode, randomRoomCode, requireOnlineIdentity,
 } from './onlineIdentity'
-import {
-  getDailyDoubleClueId,
-  getJeopardyBoard,
-  getJeopardyClue,
-  getJeopardyRound,
-} from './jeopardyBoards'
+import { applyHostAction, canBuzz, checkedWager, makeDailyDoubles, makeJeopardyGame, roomPlayers } from './jeopardyEngine.js'
+import { DEFAULT_JEOPARDY_SET, getJeopardySet } from './jeopardyBoards.js'
 
-const ROOM_ROOT = 'jeopardyRooms'
-const MAX_PLAYERS = 4
+const ROOMS = 'hostedJeopardyRooms'
+const SECRETS = 'hostedJeopardySecrets'
+const ENTRIES = 'hostedJeopardyEntries'
+const DAILY_WAGERS = 'hostedJeopardyDailyWagers'
+const roomPath = (code) => ROOMS + '/' + normalizeRoomCode(code)
+const roomRef = (code) => ref(db, roomPath(code))
+const secretRef = (code) => ref(db, SECRETS + '/' + normalizeRoomCode(code))
+const entryPath = (code, runId) => ENTRIES + '/' + normalizeRoomCode(code) + '/' + runId
+const dailyWagerPath = (code, runId, clue) => DAILY_WAGERS + '/' + normalizeRoomCode(code) + '/' + runId + '/' + clue.id + '/' + clue.chooserId
 
-const roomRef = (code) => ref(db, `${ROOM_ROOT}/${normalizeRoomCode(code)}`)
-const activePlayers = (room) => Object.values(room?.players || {})
-  .filter((player) => player && !room?.departedPlayers?.[player.id])
-  .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0))
-
-function requireHost(room, uid) {
-  if (room?.hostId !== uid) throw new Error('Only the room creator can do that.')
+const noRoom = 'No Jeopardy room with that code. Ask the host to send the code from their open lobby.'
+let offset = 0
+export const jeopardyNow = () => Date.now() + offset
+export function syncJeopardyClock() {
+  return onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
+    const value = Number(snapshot.val())
+    if (Number.isFinite(value)) offset = value
+  })
 }
 
-function cleanWager(value, maximum) {
-  const wager = Number(value)
-  if (!Number.isSafeInteger(wager) || wager < 0 || wager > maximum) {
-    throw new Error(`Enter a whole-number wager from 0 to ${maximum}.`)
-  }
-  return wager
+export async function createJeopardyRoom(name) {
+  const uid = requireOnlineIdentity(await initializeOnlineIdentity())
+  const code = randomRoomCode()
+  await set(roomRef(code), {
+    hostId: uid, hostName: cleanPlayerName(name), createdAt: serverTimestamp(), game: { phase: 'lobby' },
+  })
+  return code
 }
 
-function scoreOf(game, uid) {
-  const score = Number(game?.scores?.[uid])
-  return Number.isFinite(score) ? score : 0
+export async function joinJeopardyRoom(roomCode, name) {
+  const uid = requireOnlineIdentity(await initializeOnlineIdentity())
+  const code = normalizeRoomCode(roomCode)
+  const snapshot = await get(roomRef(code)).catch((error) => {
+    if (permissionDenied(error)) throw new Error('This game has already started or the Jeopardy Firebase rules are missing. Ask the host to check the room.')
+    throw error
+  })
+  const room = snapshot.val()
+  if (!room) throw new Error(noRoom)
+  if (room.hostId === uid || room.players?.[uid]) return code
+  if (room.game?.phase !== 'lobby') throw new Error('The game has already started.')
+  await set(ref(db, roomPath(code) + '/players/' + uid), {
+    id: uid, name: cleanPlayerName(name), joinedAt: serverTimestamp(),
+  })
+  return code
 }
 
-function finalPlayers(room) {
-  return activePlayers(room).filter((player) => scoreOf(room.game, player.id) > 0)
+export function listenToJeopardyRoom(code, onRoom, onError) {
+  requireOnlineIdentity()
+  return onValue(roomRef(code), (snapshot) => onRoom(snapshot.val()), onError)
 }
 
-function createRoundState(boardId, roundId) {
-  const round = getJeopardyRound(boardId, roundId)
-  return Object.fromEntries(round.categories.flatMap((category) => category.clues).map((clue) => [clue.id, 'unused']))
+function permissionDenied(error) {
+  return /permission.denied/i.test(error?.code || error?.message || '')
 }
 
-function createGame(room, boardId) {
-  const players = activePlayers(room)
-  if (players.length < 1) throw new Error('At least one contestant must join before starting.')
-  return {
-    boardId,
-    phase: 'board',
-    roundId: 'normal',
-    selectorId: players[0].id,
-    scores: Object.fromEntries(players.map((player) => [player.id, 0])),
-    clueStates: createRoundState(boardId, 'normal'),
-    current: null,
-    final: null,
-    startedAt: Date.now(),
-  }
+function requireHost(room) {
+  const uid = requireOnlineIdentity()
+  if (room?.hostId !== uid) throw new Error('Only the room host can do that.')
+  return uid
 }
 
-async function transact(code, uid, mutate) {
-  requireOnlineIdentity(uid)
-  let failure = ''
-  const result = await runTransaction(roomRef(code), (room) => {
-    failure = ''
-    if (!room) { failure = 'That Jeopardy room no longer exists.'; return }
+async function transact(reference, mutate) {
+  let failure
+  const result = await runTransaction(reference, (value) => {
+    failure = undefined
+    // A fresh client may start with a cold cache. Let Firebase retry with the server value.
+    if (value === null) return null
     try {
-      const next = mutate(room)
-      return next === undefined ? room : next
+      return mutate(value)
     } catch (error) {
-      failure = error?.message || 'That action is unavailable.'
-      return
+      failure = error
+      return undefined
     }
   }, { applyLocally: false })
-  if (!result.committed) throw new Error(failure || 'The game changed before that action completed. Try again.')
+  if (!result.committed) throw failure || new Error('The room changed before that action completed. Try again.')
+  if (!result.snapshot.exists()) throw new Error('This room is closed.')
   return result.snapshot.val()
 }
 
-export async function createJeopardyRoom(playerName, controlMode = 'hosted') {
-  const uid = await initializeOnlineIdentity()
+export async function startJeopardy(code, room, setId = DEFAULT_JEOPARDY_SET) {
+  requireHost(room)
+  if (!getJeopardySet(setId)) throw new Error('This question set is unavailable.')
+  const runId = randomRoomCode()
+  const replacement = { runId, setId, daily: makeDailyDoubles(setId) }
+  const secret = await runTransaction(ref(db, SECRETS + '/' + normalizeRoomCode(code) + '/' + setId),
+    (existing) => existing || replacement, { applyLocally: false })
+  const plan = secret.snapshot.val()
+  if (!plan?.daily?.normal || !plan?.daily?.double) throw new Error('The Daily Doubles could not be set up.')
+  await transact(roomRef(code), (latest) => {
+    requireHost(latest)
+    if (latest.game?.phase !== 'lobby') throw new Error('This game has already started.')
+    return { ...latest, game: makeJeopardyGame(roomPlayers(latest), plan.runId, plan.setId || setId) }
+  })
+}
+
+export async function jeopardyHostAction(code, room, action) {
+  requireHost(room)
+  if (!room.game) throw new Error('No active game.')
+  const game = room.game
+  const readWager = game.current?.daily && game.current.chooserId && game.dailyReady === game.current.chooserId &&
+    ['show-daily', 'judge', 'end-clue', 'expire'].includes(action.type)
+  const finalUid = action.type === 'final-show-response' ? game.finalPresentation?.uid
+    : action.type === 'final-rule' ? action.uid : null
+  const finalEntry = action.type === 'final-score' || finalUid ? ref(db, entryPath(code, game.runId)) : null
+  const [secret, finals, daily] = await Promise.all([
+    action.type === 'flip' && !game.current?.tie ? get(secretRef(code)) : null,
+    action.type === 'final-score' ? get(finalEntry)
+      : finalUid ? get(child(finalEntry, 'answer/' + finalUid)) : null,
+    readWager ? get(ref(db, dailyWagerPath(code, game.runId, game.current))) : null,
+  ])
+  if (readWager && !daily?.exists()) throw new Error('The Daily Double wager is still syncing. Try again.')
+  return transact(ref(db, roomPath(code) + '/game'), (latest) =>
+    applyHostAction(latest, { ...action, rev: game.rev }, {
+      players: roomPlayers(room), now: jeopardyNow(),
+      dailyId: secret?.val()?.[latest.setId || DEFAULT_JEOPARDY_SET]?.daily?.[latest.roundId],
+      dailyEntry: daily?.val(), expectedDailyReady: game.dailyReady,
+      finalEntries: finalUid ? { [finalUid]: { answer: finals?.val() } } : finalEntriesByPlayer(finals?.val()),
+    }))
+}
+
+export async function buzzJeopardy(code, game) {
+  const uid = requireOnlineIdentity()
+  const clue = game?.current
+  if (game?.phase !== 'clue' || clue?.stage !== 'open' || game.buzz ||
+      !canBuzz(game, uid) || clue.deadline <= jeopardyNow()) return false
+  try {
+    const result = await runTransaction(ref(db, roomPath(code) + '/game/buzz'),
+      (existing) => existing == null ? { uid, window: clue.window } : undefined,
+      { applyLocally: false })
+    return result.committed
+  } catch (error) {
+    // A simultaneous buzz, an expired timer, or a stale window is a normal loss of priority.
+    if (permissionDenied(error)) return false
+    throw error
+  }
+}
+
+export async function wagerDailyDouble(code, game, raw) {
+  const uid = requireOnlineIdentity()
+  if (game.current?.chooserId !== uid || game.current.stage !== 'daily-wager' || game.dailyReady || game.dailyWager) {
+    throw new Error('Your Daily Double wager is already locked or unavailable.')
+  }
+  const amount = checkedWager(raw, game.scores[uid])
+  await update(ref(db), {
+    [dailyWagerPath(code, game.runId, game.current)]: { amount },
+    [roomPath(code) + '/game/dailyReady']: uid,
+  })
+}
+
+export function listenToDailyWager(code, game, onAmount, onError) {
+  requireOnlineIdentity()
+  return onValue(ref(db, dailyWagerPath(code, game.runId, game.current)),
+    (snapshot) => onAmount(snapshot.val()?.amount ?? null), onError)
+}
+
+export function listenToOwnFinal(code, runId, uid, onEntry, onError) {
   requireOnlineIdentity(uid)
-  const name = cleanPlayerName(playerName)
-  if (!['hosted', 'autonomous'].includes(controlMode)) throw new Error('Choose Hosted or Autonomous play.')
-  const code = randomRoomCode()
-  const now = Date.now()
-  const players = controlMode === 'autonomous'
-    ? { [uid]: { id: uid, name, joinedAt: now } }
-    : {}
-  await set(roomRef(code), {
-    kind: 'rocket-league-jeopardy',
-    status: 'lobby',
-    hostId: uid,
-    hostName: name,
-    controlMode,
-    selectedBoardId: 'kickoff-classics',
-    usedBoards: {},
-    createdAt: now,
-    players,
-  })
-  return code
+  const entry = {}
+  const subscriptions = ['wager', 'answer'].map((field) => onValue(ref(db, entryPath(code, runId) + '/' + field + '/' + uid),
+    (snapshot) => {
+      if (snapshot.exists()) entry[field] = snapshot.val()
+      else delete entry[field]
+      onEntry({ ...entry })
+    }, onError))
+  return () => subscriptions.forEach((unsubscribe) => unsubscribe())
 }
 
-export async function joinJeopardyRoom(roomCode, playerName) {
-  const uid = await initializeOnlineIdentity()
-  requireOnlineIdentity(uid)
-  const code = normalizeRoomCode(roomCode)
-  const name = cleanPlayerName(playerName)
-  let failure = ''
-  const result = await runTransaction(roomRef(code), (room) => {
-    failure = ''
-    if (!room || room.kind !== 'rocket-league-jeopardy') { failure = 'Jeopardy room not found.'; return }
-    if (room.status !== 'lobby') { failure = 'That game has already started.'; return }
-    room.players ||= {}
-    if (!room.players[uid] && activePlayers(room).length >= MAX_PLAYERS) { failure = 'That Jeopardy room is full.'; return }
-    room.players[uid] = room.players[uid] || { id: uid, name, joinedAt: Date.now() }
-    room.players[uid].name = name
-    if (room.departedPlayers) delete room.departedPlayers[uid]
-    return room
-  }, { applyLocally: false })
-  if (!result.committed) throw new Error(failure || 'Could not join that Jeopardy room.')
-  return code
+function finalEntriesByPlayer(values) {
+  const wager = values?.wager || {}
+  const answer = values?.answer || {}
+  return Object.fromEntries(Array.from(new Set([...Object.keys(wager), ...Object.keys(answer)]), (uid) => [uid, {
+    wager: wager[uid], answer: answer[uid],
+  }]))
 }
 
-export function listenToJeopardyRoom(roomCode, callback, onError = () => {}) {
-  return onValue(roomRef(roomCode), (snapshot) => callback(snapshot.exists() ? snapshot.val() : null), onError)
+export function listenToFinalReview(code, room, onEntries, onError) {
+  requireHost(room)
+  return onValue(ref(db, entryPath(code, room.game.runId)), (snapshot) => onEntries(finalEntriesByPlayer(snapshot.val())), onError)
 }
 
-export async function selectJeopardyBoard(code, uid, boardId) {
-  if (!getJeopardyBoard(boardId)) throw new Error('Choose a valid board.')
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    if (room.status !== 'lobby') throw new Error('The board can only be changed in the lobby.')
-    if (room.usedBoards?.[boardId]) throw new Error('That board was already played in this room.')
-    room.selectedBoardId = boardId
-    return room
+export async function submitJeopardyFinal(code, game, field, raw) {
+  const uid = requireOnlineIdentity()
+  if (!Object.hasOwn(game.scores || {}, uid)) throw new Error('You are not a contestant in Final Jeopardy.')
+  let value
+  if (field === 'wager' && game.phase === 'final-wager') {
+    value = checkedWager(raw, game.scores[uid])
+  } else if (field === 'answer' && game.phase === 'final-answer') {
+    value = String(raw).trim()
+    if (!value || value.length > 80) throw new Error('Enter a response of 1–80 characters.')
+  } else {
+    throw new Error('Final Jeopardy is no longer accepting that submission.')
+  }
+  await update(ref(db), {
+    [entryPath(code, game.runId) + '/' + field + '/' + uid]: value,
+    [roomPath(code) + '/ready/' + uid + '/' + field]: true,
   })
 }
 
-export async function startJeopardyGame(code, uid) {
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    if (room.status !== 'lobby') throw new Error('This room is not waiting to start.')
-    const boardId = room.selectedBoardId
-    if (!getJeopardyBoard(boardId) || room.usedBoards?.[boardId]) throw new Error('Choose an unused board.')
-    const minimum = 2
-    if (activePlayers(room).length < minimum) throw new Error(`This mode needs at least ${minimum} contestant${minimum === 1 ? '' : 's'}.`)
-    room.status = 'playing'
-    room.game = createGame(room, boardId)
-    return room
+export async function closeJeopardyRoom(code, room) {
+  requireHost(room)
+  const validCode = normalizeRoomCode(code)
+  await update(ref(db), {
+    [roomPath(validCode)]: null,
+    [SECRETS + '/' + validCode]: null,
+    [ENTRIES + '/' + validCode]: null,
+    [DAILY_WAGERS + '/' + validCode]: null,
   })
 }
 
-export async function chooseJeopardyClue(code, uid, clueId) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    if (room.status !== 'playing' || game?.phase !== 'board' || game.current) throw new Error('A clue is already active.')
-    const mayChoose = uid === room.hostId || uid === game.selectorId
-    if (!mayChoose) throw new Error('The current selector chooses the next clue.')
-    if (game.clueStates?.[clueId] !== 'unused') throw new Error('That clue was already used.')
-    const clue = getJeopardyClue(game.boardId, game.roundId, clueId)
-    if (!clue) throw new Error('That clue is not on this board.')
-    const dailyDouble = getDailyDoubleClueId(game.boardId, game.roundId) === clueId
-    game.clueStates[clueId] = 'active'
-    game.current = {
-      clueId,
-      dailyDouble,
-      stage: dailyDouble ? 'wager' : 'clue',
-      buzzOpen: dailyDouble ? false : room.controlMode === 'autonomous',
-      buzzWinnerId: '',
-      lockedOut: {},
-      wager: null,
-      selectedAt: Date.now(),
-    }
-    return room
-  })
+export async function leaveJeopardyLobby(code, room) {
+  const uid = requireOnlineIdentity()
+  if (room.hostId === uid || room.game?.phase !== 'lobby' || !room.players?.[uid]) return
+  await set(ref(db, roomPath(code) + '/players/' + uid), null)
 }
-
-export async function openJeopardyBuzzers(code, uid) {
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    const current = room.game?.current
-    if (!current || current.dailyDouble || current.stage !== 'clue') throw new Error('There is no regular clue to open.')
-    current.buzzOpen = true
-    current.buzzWinnerId = ''
-    return room
-  })
-}
-
-export async function buzzJeopardy(code, uid) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    const current = game?.current
-    if (!room.players?.[uid] || !current?.buzzOpen || current.buzzWinnerId) throw new Error('The buzzer is closed.')
-    if (current.lockedOut?.[uid]) throw new Error('You already answered this clue.')
-    current.buzzWinnerId = uid
-    current.buzzOpen = false
-    current.stage = 'answering'
-    current.buzzedAt = Date.now()
-    return room
-  })
-}
-
-export async function submitDailyDoubleWager(code, uid, wagerInput) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    const current = game?.current
-    if (!current?.dailyDouble || current.stage !== 'wager' || uid !== game.selectorId) throw new Error('Only the Daily Double player can wager.')
-    const round = getJeopardyRound(game.boardId, game.roundId)
-    const maximum = Math.max(scoreOf(game, uid), round.multiplier * 500)
-    current.wager = cleanWager(wagerInput, maximum)
-    current.stage = 'answering'
-    current.buzzWinnerId = uid
-    return room
-  })
-}
-
-function canJudge(room, uid, answererId) {
-  return room.controlMode === 'hosted' ? uid === room.hostId : uid === answererId
-}
-
-export async function judgeJeopardyAnswer(code, uid, correct) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    const current = game?.current
-    const answererId = current?.buzzWinnerId
-    if (!current || current.stage !== 'answering' || !answererId) throw new Error('Nobody is answering right now.')
-    if (!canJudge(room, uid, answererId)) throw new Error('Only the judge can rule on that response.')
-    const clue = getJeopardyClue(game.boardId, game.roundId, current.clueId)
-    const amount = current.dailyDouble ? Number(current.wager || 0) : clue.value
-    game.scores[answererId] = scoreOf(game, answererId) + (correct ? amount : -amount)
-    if (correct || current.dailyDouble) {
-      game.selectorId = answererId
-      game.clueStates[current.clueId] = 'used'
-      game.current = null
-      return room
-    }
-    current.lockedOut ||= {}
-    current.lockedOut[answererId] = true
-    current.buzzWinnerId = ''
-    current.stage = 'clue'
-    const eligible = activePlayers(room).some((player) => !current.lockedOut[player.id])
-    current.buzzOpen = eligible
-    if (!eligible) {
-      game.clueStates[current.clueId] = 'used'
-      game.current = null
-    }
-    return room
-  })
-}
-
-export async function closeJeopardyClue(code, uid) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    const current = game?.current
-    if (!current) throw new Error('There is no clue to close.')
-    if (room.controlMode === 'hosted') requireHost(room, uid)
-    else if (!room.players?.[uid]) throw new Error('Only a contestant can close this clue.')
-    game.clueStates[current.clueId] = 'used'
-    game.current = null
-    return room
-  })
-}
-
-export async function advanceJeopardyRound(code, uid) {
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    const game = room.game
-    if (game.current) throw new Error('Finish the current clue first.')
-    if (Object.values(game.clueStates || {}).some((status) => status !== 'used')) throw new Error('Finish every clue in this round first.')
-    if (game.roundId === 'normal') {
-      game.roundId = 'double'
-      game.clueStates = createRoundState(game.boardId, 'double')
-      game.phase = 'board'
-    } else {
-      const finalists = finalPlayers(room)
-      if (!finalists.length) {
-        game.phase = 'complete'
-        room.status = 'complete'
-        room.usedBoards ||= {}
-        room.usedBoards[game.boardId] = Date.now()
-      } else {
-        game.phase = 'final-wager'
-        game.final = { submissions: {}, revealed: false, resolved: {} }
-      }
-    }
-    return room
-  })
-}
-
-export async function submitFinalWager(code, uid, wagerInput) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    if (game?.phase !== 'final-wager' || !finalPlayers(room).some((player) => player.id === uid)) throw new Error('Only contestants with a positive score play Final Jeopardy.')
-    const maximum = Math.max(0, scoreOf(game, uid))
-    const wager = cleanWager(wagerInput, maximum)
-    game.final.submissions[uid] = { wager, wageredAt: Date.now() }
-    return room
-  })
-}
-
-export async function revealFinalClue(code, uid) {
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    const game = room.game
-    if (game?.phase !== 'final-wager') throw new Error('Final Jeopardy is not ready.')
-    const ids = finalPlayers(room).map((player) => player.id)
-    if (!ids.every((id) => game.final?.submissions?.[id])) throw new Error('Wait for every contestant to submit.')
-    game.phase = 'final-answer'
-    game.final.clueRevealedAt = Date.now()
-    return room
-  })
-}
-
-export async function submitFinalAnswer(code, uid, answerInput) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    if (game?.phase !== 'final-answer' || !finalPlayers(room).some((player) => player.id === uid)) throw new Error('Final Jeopardy answers are closed.')
-    const answer = String(answerInput || '').trim()
-    if (!answer) throw new Error('Enter your Final Jeopardy response.')
-    const submission = game.final?.submissions?.[uid]
-    if (!submission) throw new Error('Submit a wager first.')
-    submission.answer = answer
-    submission.answeredAt = Date.now()
-    return room
-  })
-}
-
-export async function revealFinalJeopardy(code, uid) {
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    const game = room.game
-    if (game?.phase !== 'final-answer') throw new Error('Final Jeopardy answers are not ready.')
-    const ids = finalPlayers(room).map((player) => player.id)
-    if (!ids.every((id) => game.final?.submissions?.[id]?.answer)) throw new Error('Wait for every contestant to answer.')
-    game.final.revealed = true
-    game.phase = 'final-reveal'
-    return room
-  })
-}
-
-export async function judgeFinalJeopardy(code, uid, playerId, correct) {
-  return transact(code, uid, (room) => {
-    const game = room.game
-    if (game?.phase !== 'final-reveal' || !game.final?.revealed) throw new Error('Final responses are not revealed yet.')
-    if (!canJudge(room, uid, playerId)) throw new Error('Only the judge can rule on that response.')
-    if (game.final.resolved?.[playerId] !== undefined) throw new Error('That response was already scored.')
-    const submission = game.final.submissions?.[playerId]
-    if (!submission) throw new Error('That player did not submit a response.')
-    game.final.resolved ||= {}
-    game.final.resolved[playerId] = Boolean(correct)
-    game.scores[playerId] = scoreOf(game, playerId) + (correct ? submission.wager : -submission.wager)
-    const ids = finalPlayers(room).map((player) => player.id)
-    if (ids.every((id) => game.final.resolved[id] !== undefined)) {
-      game.phase = 'complete'
-      room.status = 'complete'
-      room.usedBoards ||= {}
-      room.usedBoards[game.boardId] = Date.now()
-    }
-    return room
-  })
-}
-
-export async function returnJeopardyToLobby(code, uid) {
-  return transact(code, uid, (room) => {
-    requireHost(room, uid)
-    if (room.status !== 'complete') throw new Error('Finish the current game first.')
-    room.status = 'lobby'
-    room.game = null
-    const unused = ['kickoff-classics', 'ranked-grinder', 'supersonic-mix'].find((id) => !room.usedBoards?.[id])
-    room.selectedBoardId = unused || ''
-    return room
-  })
-}
-
-export async function leaveJeopardyRoom(code, uid) {
-  return transact(code, uid, (room) => {
-    if (room.hostId === uid) return null
-    if (!room.players?.[uid]) return room
-    delete room.players[uid]
-    room.departedPlayers ||= {}
-    room.departedPlayers[uid] = Date.now()
-    if (room.game?.scores) delete room.game.scores[uid]
-    return room
-  })
-}
-
-export async function getJeopardyRoom(code) {
-  const snapshot = await get(roomRef(code))
-  return snapshot.exists() ? snapshot.val() : null
-}
-
