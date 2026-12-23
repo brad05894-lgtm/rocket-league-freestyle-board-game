@@ -7,6 +7,7 @@ import { generateBoard } from './boardGenerator'
 import GameBoard from './GameBoard'
 import PartyMode from './PartyMode'
 import BattleMode from './BattleMode'
+import JeopardyMode from './JeopardyMode'
 import RouletteReel from './RouletteReel'
 import { PARTY_MECHANICS } from './partyMechanics'
 import { PARTY_CARS, formatPartyDieFace, getPartyCar, getPartyCarImageFallback, getPartyCarImageUrl } from './partyCars'
@@ -8881,20 +8882,7 @@ if (screen === 'imposter-mode') {
 }
 
 if (screen === 'jeopardy-mode') {
-  return (
-    <main className="game home-screen jeopardy-mode-entry">
-      <h1>Rocket League Jeopardy</h1>
-      <section className="home-mode-card home-mode-card--jeopardy">
-        <h2>Play Rocket League Jeopardy</h2>
-        <p id="jeopardy-coming-soon">Coming soon. Create and Join will be available when this mode is ready.</p>
-        <div className="menu home-mode-card__menu">
-          <button disabled aria-describedby="jeopardy-coming-soon">Create Game</button>
-          <button disabled aria-describedby="jeopardy-coming-soon">Join Game</button>
-        </div>
-      </section>
-      <div className="menu"><button onClick={() => setScreen('home')}>Back to Main Menu</button></div>
-    </main>
-  )
+  return <JeopardyMode onBack={() => setScreen('home')} />
 }
 
 if (screen === 'bingo-mode') {
@@ -9013,9 +9001,9 @@ if (screen === 'online-join') {
 
         <section className="home-mode-card home-mode-card--jeopardy">
           <div>
-            <p className="home-mode-card__eyebrow">Coming soon</p>
+            <p className="home-mode-card__eyebrow">Playable mock</p>
             <h2>Rocket League Jeopardy</h2>
-            <p>A new way to play. More details coming soon.</p>
+            <p>Choose fixed boards, buzz in live, wager on Daily Doubles, and play Final Jeopardy.</p>
           </div>
           <div className="menu home-mode-card__menu">
             <button onClick={() => setScreen('jeopardy-mode')}>Enter Rocket League Jeopardy</button>

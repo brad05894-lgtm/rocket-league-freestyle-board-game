@@ -101,7 +101,7 @@ export function ChallengeGame({g,uid,viewerId=uid,host,hostId,names,keys,busy,ac
  if(g.result&&!correction)return <div className="bc-match"><h3>{g.sprint||CHALLENGE_BY_ID[g.challengeId].name}</h3>{now<g.result.revealAt?<p>Result incoming…</p>:g.result.placements.map((ids,i)=><p key={i}>{i===0?'Leading: ':''}{ids.map(names).join(' + ')}</p>)}{host&&<button onClick={()=>setCorrection(true)}>Correct result</button>}{btn('Undo last input',{type:'undo'},host&&!!g.history?.length)}{host&&g.matches&&Object.entries(g.matches).filter(([,m])=>m.result).map(([id])=><button key={id} onClick={()=>send({type:'reopenMatch',matchId:id})}>Reopen {id}</button>)}</div>;
  if(correction)return <div className="bc-match"><h3>Correct result</h3><p>This preserves teams and random selections.</p><Placement g={g} names={names} allowDraw override onSubmit={(placements)=>{send({type:'manualResult',placements,override:true});setCorrection(false)}}/>{btn('Undo last input',{type:'undo'},host&&!!g.history?.length)}<button onClick={()=>setCorrection(false)}>Back</button></div>;
  if(g.tieNotice)return <div className="bc-match bc-tie" role="alert"><h2>Tie — another round!</h2><p>{g.tieNotice.message}</p><Scoreboard g={g} names={names}/><Rules g={g}/>{btn('Continue to tiebreak',{type:'continueTie'})}{!host&&<p>Waiting for the host to continue…</p>}</div>;
- if(g.phase==='round-summary')return <div className="bc-match"><h2>{n===55?`Round ${g.closestHistory?.length||g.round} of 3 complete`:`${names(g.roundWinner)} wins this round`}</h2><Scoreboard g={g} names={names}/>{btn('Next round',{type:'nextClosestRound'})}</div>;
+ if(g.phase==='round-summary')return <div className="bc-match"><h2>{n===55?`${(g.roundWinnerIds||[]).map(names).join(' + ')} ${g.roundWinnerIds?.length>1?'win':'wins'} Round ${g.closestHistory?.length||g.round} of 3`:`${names(g.roundWinner)} wins this round`}</h2><Scoreboard g={g} names={names}/>{btn('Next round',{type:'nextClosestRound'})}</div>;
  if(g.phase==='tiebreak')return <div className="bc-match"><h2>Tie — tiebreak required</h2><Scoreboard g={g} names={names}/><Rules g={g}/><p>{(g.tieGroups||[]).map(ids=>ids.map(names).join(' / ')).join(' · ')} take the next tiebreak attempt. Other placements stay fixed.</p>{btn('Start tiebreak',{type:'tiebreak'})}</div>;
  return <div className={'bc-match '+(lightMine?'bc-light-'+light.color:'')}>
  {privateError&&<p role="alert">{privateError}</p>}{lightMine&&<div aria-hidden="true" className={'bc-signal bc-signal-'+light.color}/>}<h3>{g.sprint||CHALLENGE_BY_ID[g.challengeId].name}</h3><Teams g={g} names={names}/><BattleTurnOrder g={g} names={names}/><Rules g={g}/>{g.engine!=='gauntlet'&&<Scoreboard g={g} names={names}/>}
@@ -187,19 +187,19 @@ function Scoreboard({g,names}){
  return <div className="bc-scoreboard" aria-label="Running scores">{g.ids.map(id=>{
  const entries=g.entries?.[id],total=Array.isArray(entries)?entries.reduce((a,b)=>a+b,0):entries;
  let value=g.scores?.[id]||0,label='points';
- if(['numeric','sprintScore'].includes(g.engine)){value=total||0;label=n===65?'goals':'total KPH';if(n===55){value=(g.closestTotals?.[id]||0)+(g.phase==='active'&&!g.tieGroups&&entries?.length?Math.abs(entries[0]-g.target):0);label='total KPH error'}}
+ if(['numeric','sprintScore'].includes(g.engine)){value=total||0;label=n===65?'goals':'total KPH';if(n===55){value=g.roundWins?.[id]||0;label='round wins'}}
  if(g.engine==='guess'){label=n===30?'total error':'points'}
  if(g.engine==='endurance'){value=entries??'—';label='ending shot'}
  if(g.engine==='airdribble'){value=entries==null?'—':fmt(entries);label='time'}
  if(g.engine==='sprint'){value=entries==null?'—':['1v2','1v3'].includes(g.format)?fmt(entries):'Finished';label=''}
- return <div key={id}><strong>{names(id)}</strong><span>{g.engine==='gauntlet'?'Mechanic splits':value+' '+label}</span>{g.roundWins&&<small>{g.roundWins[id]||0} / 2 round wins</small>}{g.engine==='gauntlet'&&['Easy','Medium','Hard'].map((label,i)=><small key={label}>{label}: {g.laps?.[id]?.[i]==null?'—':fmt(g.laps[id][i]-(g.laps[id][i-1]||0))+' (total '+fmt(g.laps[id][i])+')'}</small>)}</div>
+ return <div key={id}><strong>{names(id)}</strong><span>{g.engine==='gauntlet'?'Mechanic splits':value+' '+label}</span>{g.roundWins&&n!==55&&<small>{g.roundWins[id]||0} / 2 round wins</small>}{g.engine==='gauntlet'&&['Easy','Medium','Hard'].map((label,i)=><small key={label}>{label}: {g.laps?.[id]?.[i]==null?'—':fmt(g.laps[id][i]-(g.laps[id][i-1]||0))+' (total '+fmt(g.laps[id][i])+')'}</small>)}</div>
  })}{g.sides?.some(s=>s.length>1)&&['numeric','draft','possession','guess','endurance'].includes(g.engine)&&<p>{g.sides.map((side,i)=>{
- const values=side.map(id=>g.engine==='numeric'?(n===55?(g.closestTotals?.[id]||0)+(g.phase==='active'&&!g.tieGroups?Math.abs((g.entries?.[id]?.[0]??g.target)-g.target):0):(g.entries?.[id]||[]).reduce((a,b)=>a+b,0)):g.engine==='endurance'?Number(g.entries?.[id]||0):g.scores?.[id]||0);
+ const values=side.map(id=>g.engine==='numeric'?(n===55?(g.closestSideWins?.[i]||0):(g.entries?.[id]||[]).reduce((a,b)=>a+b,0)):g.engine==='endurance'?Number(g.entries?.[id]||0):g.scores?.[id]||0);
  let total=values.reduce((a,b)=>a+b,0);const asymmetric=['1v2','1v3'].includes(g.format);
- if(g.engine==='numeric'&&n===55&&asymmetric)total/=side.length;
+ if(g.engine==='numeric'&&n===55)total=g.closestSideWins?.[i]||0;
  if(i===0&&asymmetric&&(g.engine==='draft'||g.engine==='numeric'&&[10,26].includes(n)))total*=g.sides[1].length;
  if(g.engine==='numeric'&&[61,62].includes(n)){const entries=g.entries?.[side[0]]||[];total=n===61?Math.max(0,...entries):entries.reduce((a,b)=>a+b,0)}
- return side.map(names).join(' + ')+': '+Math.round(total*100)/100+(g.engine==='numeric'&&n===55?' KPH error':'');
+ return side.map(names).join(' + ')+': '+Math.round(total*100)/100+(g.engine==='numeric'&&n===55?' round wins':'');
  }).join(' · ')}</p>}</div>
 }
 function DraftControls({g,uid,names,busy,send}){

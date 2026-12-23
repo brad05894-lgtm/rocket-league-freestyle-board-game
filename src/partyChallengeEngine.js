@@ -60,7 +60,7 @@ export function createGame(challengeId,format,ids,r,now,options={}) {
  if([6,31,74,75].includes(n))g.mechanic=mech(r);
  if([22,33,78].includes(n))g.draft=draft(r);
  if(n===19)g.setting=pick(MODES,r);
- if(n===55)g.target=1+Math.floor(r()*150);
+ if(n===55){g.target=1+Math.floor(r()*150);g.roundWins=Object.fromEntries(ids.map(id=>[id,0]));g.closestSideWins=g.sides.map(()=>0);g.closestHistory=[]}
  if(n===65)g.displayTeams=[order.slice(0,2),order.slice(2)];
  if(n===31)g.ladders=Object.fromEntries(ids.map(id=>[id,{level:0,misses:0,done:false}]));
  
@@ -174,19 +174,43 @@ function validateGroups(g,groups,ties=true){need(Array.isArray(groups)&&groups.e
 function finishNumeric(g,now){const n=nOf(g);
  if(n===55){
   const values=Object.fromEntries(g.ids.map(id=>[id,Math.abs((g.entries[id]?.[0]??g.target)-g.target)]));
-  if(!g.tieGroups){
-   g.closestTotals||=Object.fromEntries(g.ids.map(id=>[id,0]));
-   for(const id of g.ids)g.closestTotals[id]+=values[id];
-   g.closestHistory||=[];g.closestHistory.push({target:g.target,entries:clone(g.entries),errors:values});
-   if(g.closestHistory.length<3){g.phase='round-summary';return}
-   settleScores(g,g.closestTotals,now,{lower:true,ties:false,mode:asymmetric(g)?'average':'sum'});return
-  }
-  if(g.groups&&ffa(g)){
+  // After three decided rounds, a tied placement uses sudden death. The
+  // tiebreak attempt only rearranges the tied placement groups.
+  if(g.groups&&ffa(g)&&!g.closestRoundTie){
    const groups=g.groups.flatMap(group=>group.length>1?groupsBy(group,values,true):[group]);
    g.groups=groups;g.tieGroups=groups.filter(group=>group.length>1);
    if(g.tieGroups.length)g.phase='tiebreak';else result(g,groups,now);return
   }
-  settleScores(g,values,now,{lower:true,ties:false,mode:asymmetric(g)?'average':'sum'});return
+
+  g.roundWins||=Object.fromEntries(g.ids.map(id=>[id,0]));
+  g.closestSideWins||=g.sides.map(()=>0);
+  g.closestHistory||=[];
+
+  let winningIds=[];
+  let winningSide=-1;
+  if(ffa(g)){
+   const eligible=g.closestRoundTie?(g.tieGroups?.flat()||g.ids):g.ids;
+   const best=Math.min(...eligible.map(id=>values[id]));
+   winningIds=eligible.filter(id=>values[id]===best);
+   if(winningIds.length>1){g.closestRoundTie=true;g.tieGroups=[winningIds];g.entries={};g.phase='tiebreak';return}
+  }else{
+   const mode=asymmetric(g)?'average':'sum';
+   const sideErrors=sideScores(g,values,mode);
+   if(sideErrors[0]===sideErrors[1]){g.closestRoundTie=true;g.tieGroups=[g.ids];g.entries={};g.phase='tiebreak';return}
+   winningSide=sideErrors[0]<sideErrors[1]?0:1;
+   winningIds=[...g.sides[winningSide]];
+  }
+
+  delete g.closestRoundTie;delete g.tieGroups;
+  if(ffa(g))g.roundWins[winningIds[0]]++;
+  else{g.closestSideWins[winningSide]++;for(const id of winningIds)g.roundWins[id]=g.closestSideWins[winningSide]}
+  g.roundWinnerIds=winningIds;
+  g.closestHistory.push({target:g.target,entries:clone(g.entries),errors:values,winners:winningIds});
+  if(g.closestHistory.length<3){g.phase='round-summary';return}
+
+  // The match is decided by rounds won, never by cumulative KPH error.
+  if(ffa(g)){settleScores(g,g.roundWins,now,{ties:false});return}
+  sideWin(g,g.closestSideWins[0]>g.closestSideWins[1]?0:1,now);return
  }
 
 let values=Object.fromEntries(g.ids.map(id=>[id,n===55?Math.abs((g.entries[id]?.[0]??g.target)-g.target):sum(g.entries[id]||[])]));if([61,62].includes(n)){values=Object.fromEntries(g.ids.map(id=>{const arr=g.entries[g.sides[sideOf(g,id)][0]];return [id,n===61?Math.max(...arr):sum(arr)]}))}
