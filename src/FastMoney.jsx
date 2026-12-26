@@ -86,7 +86,7 @@ function ScoreSheet({ fast, questions, firstName, firstAnswers, firstAnswersUnav
       event.preventDefault()
       dispatch('fm-save', { attempt: fast.attempt, round: fast.round, rows })
     }}>
-      <p>Enter the answers and the points you got from ChatGPT. Leave a skipped answer blank for 0. Enter 0 for a repeated or off-board answer.</p>
+      <p>Enter the answers and points. Leave a skipped answer blank for 0. Enter 0 for a repeated or off-board answer. The waiting finalist can undeafen once you save.</p>
       {QUESTIONS.map((number, index) => (
         <fieldset className="jq-fm-entry-row" key={number}>
           <legend>{number}. {questions[index]}</legend>
@@ -106,7 +106,7 @@ function ScoreSheet({ fast, questions, firstName, firstAnswers, firstAnswersUnav
       ))}
       <div className="jq-actions">
         <button className="jq-button jq-button--gold" type="submit" disabled={busy}>
-          {fast.round === 0 ? 'Save & ready second contestant' : 'Save & show reveal board'}
+          Save scores
         </button>
         <Button kind="plain" disabled={busy} onClick={() => dispatch('fm-retry')}>Retry run</Button>
       </div>
@@ -191,6 +191,7 @@ export default function FastMoney({
   const firstName = names[0]
   const currentName = names[round]
   const timed = step === 'running'
+  const revealReady = step === 'reveal-ready'
   const reveal = step === 'reveal' || step === 'winner'
   const answersResult = firstAnswersResult?.key === firstSheet ? firstAnswersResult : null
   const firstAnswers = answersResult?.rows
@@ -237,7 +238,7 @@ export default function FastMoney({
         <p><strong>{names[0]}</strong> goes first, then <strong>{names[1]}</strong>.</p>
         <ol className="jq-fm-rules">
           <li>Answer five questions out loud in 30 seconds. Say “pass” to skip and come back later.</li>
-          <li>Deafen while the other contestant plays. The second contestant can’t repeat the first contestant’s answer to the same question.</li>
+          <li>Deafen while the other contestant plays and wait for the on-screen cue to undeafen. The second contestant can’t repeat the first contestant’s answer to the same question.</li>
           <li>The higher Fast Money total wins the game. If the totals tie, the Jeopardy leader wins.</li>
         </ol>
         {isHost ? <Button kind="gold" disabled={busy} onClick={() => dispatch('fm-next')}>Next</Button>
@@ -247,16 +248,20 @@ export default function FastMoney({
   }
 
   if (!isHost) {
+    const canUndeafen = (step === 'ready' && round === 1 && finalist === round) ||
+      (revealReady && finalist !== round)
+    const waiting = ['ready', 'running', 'buffer', 'entry'].includes(step) && finalist !== round
     return (
       <section className="jq-phase jq-fm-phase">
-        {timed ? <h1>{finalist === round ? 'Listen to the host' : 'Wait your turn'}</h1>
+        {revealReady ? <h1>Get ready for the reveal</h1>
+          : timed ? <h1>{finalist === round ? 'Listen to the host' : 'Wait your turn'}</h1>
           : step === 'ready' ? <h1>{finalist === round ? 'Get ready' : 'Wait your turn'}</h1>
             : <h1>Taking a breather</h1>}
-        {['ready', 'running', 'buffer'].includes(step) && finalist !== round && <Status>Stay deafened until the board tells you to undeafen.</Status>}
-        {step === 'entry' && finalist !== round && (
+        {waiting && <Status>{step === 'ready' ? 'Deafen before the run starts.' : 'Stay deafened until the board tells you to undeafen.'}</Status>}
+        {canUndeafen && (
           <p className="jq-fm-voice-cue" role="status"><strong>You can undeafen now.</strong></p>
         )}
-        {['buffer', 'entry'].includes(step) && finalist === round && <Status>Waiting for the host to continue.</Status>}
+        {(['buffer', 'entry'].includes(step) || revealReady) && finalist === round && <Status>Waiting for the host to continue.</Status>}
       </section>
     )
   }
@@ -264,10 +269,10 @@ export default function FastMoney({
   return (
     <section className="jq-phase jq-fm-phase">
       <p className="jq-eyebrow">Fast Money · Round {round + 1} of 2</p>
-      <h1>{currentName}</h1>
+      <h1>{revealReady ? 'Ready to reveal' : currentName}</h1>
       {step === 'ready' && (
         <>
-          <Status>{names[1 - round]} should deafen. Confirm {currentName} can hear you before starting.</Status>
+          <Status>{round === 1 ? currentName + ' can undeafen now. ' : ''}{names[1 - round]} should deafen. Confirm {currentName} can hear you before starting.</Status>
           {round === 1 && !firstAnswers && !firstAnswersUnavailable && <Status>Loading {firstName}’s Round 1 answers…</Status>}
           <div className="jq-fm-timer" aria-label="30 seconds">30s</div>
           <Button kind="gold" disabled={busy || !questions || (round === 1 && !firstAnswers && !firstAnswersUnavailable)}
@@ -286,6 +291,12 @@ export default function FastMoney({
         </>
       )}
       {step === 'entry' && questions && <ScoreSheet key={fast.attempt} {...{ fast, questions, firstName, firstAnswers, firstAnswersUnavailable, busy, dispatch, Button }} />}
+      {revealReady && (
+        <>
+          <Status>{firstName} can undeafen now. Open the reveal board when everyone is ready.</Status>
+          <Button kind="gold" disabled={busy} onClick={() => dispatch('fm-start-reveal')}>Show reveal board</Button>
+        </>
+      )}
       {answersResult?.error && (
         <div className="jq-actions">
           <p className="jq-error" role="alert">{answersResult.error}</p>

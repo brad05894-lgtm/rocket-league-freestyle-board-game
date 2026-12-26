@@ -104,8 +104,11 @@ export function applyFastMoneyAction(game, action, { now, qualification, fastMon
       check(record, 'The score sheet has not been saved.')
       if (fast.round === 0) return go({ ...fast, step: 'ready', round: 1, firstSheet: record.key })
       check(fast.firstSheet, 'The first score sheet is missing.')
-      return go({ ...fast, step: 'reveal', revealAt: 0, secondSheet: record.key })
+      return go({ ...fast, step: 'reveal-ready', secondSheet: record.key })
     }
+    case 'fm-start-reveal':
+      check(fast.step === 'reveal-ready' && fast.firstSheet && fast.secondSheet)
+      return go({ ...fast, step: 'reveal', revealAt: 0 })
     case 'fm-reveal': {
       check(fast.step === 'reveal' && fast.revealAt < REVEAL_STEPS)
       const next = revealNext(fast, fastMoneySheets)
