@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { initializeOnlineIdentity } from './onlineIdentity'
+import FastMoney from './FastMoney.jsx'
 import {
-  DEFAULT_JEOPARDY_SET, JEOPARDY_SETS, getJeopardySet, getJeopardyClue, jeopardyAsset,
+  DEFAULT_JEOPARDY_SET, JEOPARDY_GAME_CHOICES, getJeopardySet, getJeopardyClue, jeopardyAsset, jeopardyVideoAsset,
 } from './jeopardyBoards.js'
-import { canBuzz, getRanking, points, roomPlayers, wagerLimit } from './jeopardyEngine.js'
+import { canBuzz, closestMmrIds, fastMoneyQualifiers, getRanking, needsJeopardyTiebreak, points, roomPlayers, wagerLimit } from './jeopardyEngine.js'
 import {
   buzzJeopardy, closeJeopardyRoom, createJeopardyRoom, jeopardyHostAction, jeopardyNow,
-  joinJeopardyRoom, leaveJeopardyLobby, listenToDailyWager, listenToFinalReview, listenToJeopardyRoom, listenToOwnFinal, startJeopardy,
+  joinJeopardyRoom, leaveJeopardyLobby, listenToDailyWager, listenToFinalReview, listenToJeopardyRoom, listenToOwnFinal, readFastMoneyFirstAnswers, startJeopardy,
   submitJeopardyFinal, syncJeopardyClock, wagerDailyDouble,
 } from './jeopardyMultiplayer.js'
 import './jeopardy.css'
@@ -141,6 +142,74 @@ function HostAnswer({ response }) {
   )
 }
 
+async function playSyncedClip(video, startedAt) {
+  if (!video) return
+  video.muted = true
+  const position = Math.max(0, (jeopardyNow() - startedAt) / 1000)
+  if (Number.isFinite(video.duration)) {
+    if (position >= video.duration) {
+      video.pause()
+      video.currentTime = video.duration
+      return
+    }
+    if (Math.abs(video.currentTime - position) > .12) video.currentTime = position
+  }
+  await video.play()
+}
+
+function MechyClip({ file, startedAt }) {
+  const videoRef = useRef(null)
+  const [blockedAt, setBlockedAt] = useState(null)
+  const [failed, setFailed] = useState(false)
+  const hasStarted = Number.isFinite(startedAt)
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!hasStarted || !video) return undefined
+    let timer
+    let active = true
+    const sync = () => {
+      clearTimeout(timer)
+      const delay = startedAt - jeopardyNow()
+      if (delay > 0) {
+        video.pause()
+        timer = setTimeout(sync, delay)
+        return
+      }
+      playSyncedClip(video, startedAt)
+        .then(() => { if (active) setBlockedAt(null) })
+        .catch(() => { if (active) setBlockedAt(startedAt) })
+    }
+    const onVisible = () => { if (!document.hidden) sync() }
+    video.addEventListener('loadedmetadata', sync)
+    document.addEventListener('visibilitychange', onVisible)
+    sync()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      video.removeEventListener('loadedmetadata', sync)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [hasStarted, startedAt])
+
+  return (
+    <div className="jq-mechy">
+      <div className="jq-mechy-screen">
+        <video ref={videoRef} src={jeopardyVideoAsset(file)} muted playsInline preload="auto"
+          aria-label="Silent Rocket League gameplay clue" onError={() => setFailed(true)} />
+        {!hasStarted && <div className="jq-mechy-wait" aria-hidden="true"><span>▶</span></div>}
+      </div>
+      {failed ? <p className="jq-error" role="alert">This clip couldn’t load on this device.</p>
+        : hasStarted && blockedAt === startedAt && (
+          <Button kind="plain" onClick={() => playSyncedClip(videoRef.current, startedAt)
+            .then(() => setBlockedAt(null)).catch(() => setBlockedAt(startedAt))}>
+            Play clip on this device
+          </Button>
+        )}
+    </div>
+  )
+}
+
 function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dispatch, onBuzz, onDailyWager }) {
   const current = game.current
   const clue = getJeopardyClue(game.roundId, current.id, game.setId)
@@ -154,6 +223,8 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
   const buzzed = current.stage === 'open' && game.buzz?.window === current.window ? game.buzz?.uid : null
   const isChooser = current.chooserId === uid
   const stage = current.stage
+  const clipStarted = Number.isFinite(current.videoStartedAt)
+  const [readyClipStart, setReadyClipStart] = useState(null)
   const daily = current.daily
   const pending = current.tie ? 'Tiebreaker' : points(clue.value)
   const elapsed = current.window != null && elapsedWindow === current.window
@@ -182,6 +253,12 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
     }
   }, [clue.visual])
   useEffect(() => {
+    if (!isHost || !clipStarted || stage !== 'reading') return undefined
+    const start = current.videoStartedAt
+    const timer = setTimeout(() => setReadyClipStart(start), Math.max(0, start - jeopardyNow()) + 20)
+    return () => clearTimeout(timer)
+  }, [isHost, clipStarted, current.videoStartedAt, stage])
+  useEffect(() => {
     if (!showPrivateWager) return undefined
     return listenToDailyWager(code, game,
       (amount) => { setWagerView({ id: wagerId, amount }); setWagerError('') },
@@ -196,7 +273,9 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
 
   const face = stage === 'reading' || stage === 'open'
   let message = ''
-  if (stage === 'reading') message = 'Buzzers are locked while the host reads.'
+  if (stage === 'reading') message = clue.video
+    ? (clipStarted ? 'Buzzers stay locked until the host opens them.' : 'Waiting for the host to start the clip.')
+    : 'Buzzers are locked while the host reads.'
   if (stage === 'open') {
     if (buzzed) {
       message = buzzed === uid
@@ -257,10 +336,12 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
         )}
         {face && (
           <>
-            <div className={'jq-clue-face' + (clue.visual ? ' jq-clue-face--visual' : '')} key={current.id}>
+            <div className={'jq-clue-face' + (clue.visual ? ' jq-clue-face--visual' : clue.video ? ' jq-clue-face--video' : '')} key={current.id}>
               {clue.visual
                 ? <img className="jq-car-photo" alt="Silhouette of an unknown Rocket League car" src={jeopardyAsset(clue.visual)} fetchPriority="high" />
-                : <h1>{clue.prompt}</h1>}
+                : clue.video
+                  ? <MechyClip file={clue.video} startedAt={current.videoStartedAt} />
+                  : <h1>{clue.prompt}</h1>}
             </div>
             <div className="jq-clue-controls">
               <Status>{message}</Status>
@@ -270,7 +351,14 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
                 <Button kind="buzz" disabled={busy || elapsed} onClick={onBuzz}>Buzz in</Button>
               )}
               {isHost && <div className="jq-actions">
-                {stage === 'reading' && <Button kind="gold" disabled={busy} onClick={() => dispatch('open-buzz')}>Unlock buzzers</Button>}
+                {stage === 'reading' && clue.video && (
+                  <Button kind={clipStarted ? 'plain' : 'gold'} disabled={busy} onClick={() => dispatch('start-video')}>
+                    {clipStarted ? 'Replay clip' : 'Start clip'}
+                  </Button>
+                )}
+                {stage === 'reading' && <Button kind="gold"
+                  disabled={busy || (clue.video && (!clipStarted || readyClipStart !== current.videoStartedAt))}
+                  onClick={() => dispatch('open-buzz')}>Unlock buzzers</Button>}
                 {buzzed ? (
                   <>
                     <Button kind="right" disabled={busy || !allowResolution} onClick={() => dispatch('judge', { uid: buzzed, correct: true, ...(photo ? { photo } : {}) })}>Correct</Button>
@@ -319,15 +407,18 @@ function FinalReview({ game, room, code, players, isHost, keyData, busy, dispatc
   const finalists = getRanking(game, players).reverse()
   const official = keyData?.FINAL_ANSWER
   const closest = final.scoring === 'closest'
+  const mmrFinal = final.scoring === 'closest-sum'
+  const mmrReview = game.finalMmrReview || {}
+  const mmrWinners = mmrFinal ? new Set(closestMmrIds(mmrReview)) : null
   const { step, index, uid: contestantId, response } = presentation
   const rulings = game.finalRulings || {}
   const allRuled = review && finalists.every(({ id }) => !review[id]?.answer?.trim() || Object.hasOwn(rulings, id))
 
   useEffect(() => {
-    if (!isHost || step !== 'answer') return undefined
+    if (!isHost || step !== 'answer' || mmrFinal) return undefined
     return listenToFinalReview(code, room, (entries) => { setReview(entries); setViewError('') },
       (error) => setViewError(displayError(error)))
-  }, [code, isHost, runId, step])
+  }, [code, isHost, mmrFinal, runId, step])
 
   return (
       <section className="jq-phase jq-final">
@@ -354,7 +445,10 @@ function FinalReview({ game, room, code, players, isHost, keyData, busy, dispatc
             {isHost ? step === 'hidden'
               ? <Button kind="gold" disabled={busy} onClick={() => dispatch('final-show-response')}>Reveal response</Button>
               : <Button kind="gold" disabled={busy || (index + 1 >= finalists.length && !official)}
-                  onClick={() => dispatch('final-next-response', { finalResponse: official?.response })}>
+                  onClick={() => dispatch('final-next-response', index + 1 < finalists.length ? {} : {
+                    finalResponse: official?.response,
+                    ...(mmrFinal ? { finalTargets: official?.targets } : {}),
+                  })}>
                   {index + 1 < finalists.length ? 'Next contestant' : 'Show final answer'}
                 </Button>
               : <Status>Waiting for the host.</Status>}
@@ -366,7 +460,35 @@ function FinalReview({ game, room, code, players, isHost, keyData, busy, dispatc
               <p className="jq-eyebrow">The answer</p>
               <h1>{game.finalReveal}</h1>
             </div>
-            {isHost ? (
+            {mmrFinal ? (
+              <>
+                <p>Add the absolute difference from each playlist’s answer. The smallest combined error wins.</p>
+                <div className="jq-review" role="region" aria-label="Final Jeopardy combined errors">
+                  {finalists.map(({ id, name }) => {
+                    const entry = mmrReview[id]
+                    const valid = Number.isFinite(entry?.error)
+                    return (
+                      <div className="jq-review-row jq-mmr-row" key={id}>
+                        <strong>{name}</strong>
+                        <span>{entry?.response || 'No response'}</span>
+                        <span>
+                          {valid ? entry.error.toLocaleString('en-US') + ' MMR off' : 'No valid guess'}
+                          {mmrWinners.has(id) && <strong className="jq-mmr-closest">Closest</strong>}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+                {isHost ? (
+                  <>
+                    {official?.sourceUrl && <a className="jq-source" href={official.sourceUrl} target="_blank" rel="noreferrer">Answer source</a>}
+                    <Button kind="gold" disabled={busy || !game.finalMmrReview} onClick={() => dispatch('final-score')}>
+                      Score Final and show standings
+                    </Button>
+                  </>
+                ) : <Status>Waiting for the host to apply the wagers.</Status>}
+              </>
+            ) : isHost ? (
               <>
                 <p>{closest ? 'Mark the closest response or responses and mark the rest incorrect. If no answer is valid, mark all incorrect.'
                   : 'Mark each submitted response correct or incorrect.'}</p>
@@ -409,9 +531,13 @@ function FinalStage({ game, room, code, players, uid, isHost, busy, run, dispatc
   const final = getJeopardySet(game.setId).final
   const [own, setOwn] = useState({})
   const [response, setResponse] = useState('')
+  const [mmrInput, setMmrInput] = useState({})
   const [viewError, setViewError] = useState('')
   const runId = game.runId
   const wagerStage = game.phase === 'final-wager'
+  const mmrFinal = final.scoring === 'closest-sum'
+  const savedMmr = mmrFinal && typeof own.answer === 'string' ? own.answer.split(' / ') : []
+  const guesses = mmrFinal ? final.fields.map((_, index) => mmrInput[index] ?? savedMmr[index] ?? '') : []
 
   useEffect(() => {
     if (isHost || !Object.hasOwn(game.scores, uid)) return undefined
@@ -445,12 +571,30 @@ function FinalStage({ game, room, code, players, uid, isHost, busy, run, dispatc
           label={own.wager == null ? 'Save private wager' : 'Update private wager'}
           onSubmit={(value) => run(() => submitJeopardyFinal(code, game, 'wager', value))} />
       ) : (
-        <form className="jq-form jq-form--inline" onSubmit={(event) => { event.preventDefault(); run(() => submitJeopardyFinal(code, game, 'answer', response)) }}>
-          <label>
-            Your response
-            <input required maxLength={80} placeholder="Enter your response" value={response}
-              onChange={(event) => setResponse(event.target.value)} />
-          </label>
+        <form className="jq-form jq-form--inline" onSubmit={(event) => {
+          event.preventDefault()
+          run(() => submitJeopardyFinal(code, game, 'answer', mmrFinal ? guesses : response))
+        }}>
+          {mmrFinal ? (
+            <div className="jq-mmr-inputs">
+              {final.fields.map((playlist, index) => (
+                <label key={playlist}>
+                  {playlist}
+                  <input required inputMode="numeric" maxLength={11} placeholder="MMR" value={guesses[index]}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      setMmrInput((current) => ({ ...current, [index]: value }))
+                    }} />
+                </label>
+              ))}
+            </div>
+          ) : (
+            <label>
+              Your response
+              <input required maxLength={80} placeholder="Enter your response" value={response}
+                onChange={(event) => setResponse(event.target.value)} />
+            </label>
+          )}
           <button type="submit" className="jq-button jq-button--gold" disabled={busy}>{own.answer ? 'Update answer' : 'Submit answer'}</button>
           <p aria-live="polite">{own.answer ? 'Saved response: ' + own.answer : 'Responses stay private until the reveal.'} Your locked wager: {points(own.wager ?? 0)}.</p>
         </form>
@@ -460,16 +604,22 @@ function FinalStage({ game, room, code, players, uid, isHost, busy, run, dispatc
   )
 }
 
-function Results({ game, players, isHost, uid, busy, dispatch, onBack }) {
+function JeopardyStandings({ game, players, isHost, uid, busy, dispatch }) {
+  const [selectedSecond, setSelectedSecond] = useState('')
   const ranking = getRanking(game, players)
-  const ties = game.phase === 'ties'
-  const leading = ranking.filter((player) => ties ? game.tied?.[player.id] : player.winner)
+  const ties = needsJeopardyTiebreak(game)
+  const { first, secondCandidates } = fastMoneyQualifiers(ranking)
+  const chooseSecond = secondCandidates.length > 1
+  const second = chooseSecond ? secondCandidates.find(({ id }) => id === selectedSecond) : secondCandidates[0]
+  const tiedForFirst = ranking.filter(({ id }) => game.tied?.[id]).map(({ name }) => name)
   const available = getJeopardySet(game.setId).backups.filter(({ id }) => !game.backupsUsed?.[id])
   return (
     <section className="jq-phase jq-results">
-      <p className="jq-eyebrow">{ties ? 'Final scores' : 'Game complete'}</p>
-      <h1>{ties ? 'Tie for first' : leading.map(({ name }) => name).join(' & ')}</h1>
-      <p>{ties ? leading.map(({ name }) => name).join(' & ') + ' finished with the same score.' : leading.length > 1 ? 'Jeopardy co-winners' : 'Jeopardy winner'}</p>
+      <p className="jq-eyebrow">Jeopardy standings</p>
+      <h1>{ties ? 'Tie for first' : 'Fast Money is next'}</h1>
+      {ties
+        ? <p>{tiedForFirst.join(' & ')} finished with the same score.</p>
+        : first && <p><strong>{first.name}</strong> finished first in Jeopardy and goes first in Fast Money. The Fast Money winner wins the game.</p>}
       {game.finalReveal && <p>Final Jeopardy answer: <strong>{game.finalReveal}</strong></p>}
       <ol className="jq-ranking">
         {ranking.map(({ id, name, score, rank, winner }) => (
@@ -480,15 +630,35 @@ function Results({ game, players, isHost, uid, busy, dispatch, onBack }) {
       </ol>
       {ties && isHost && (
         <>
-          <p>Only the contestants tied for first can answer a tiebreaker. A correct response wins without changing scores.</p>
+          <p>Only the contestants tied for first can answer. A correct response decides who goes first in Fast Money without changing scores.</p>
           <div className="jq-actions">
             {available.map(({ id, title }) => <Button key={id} disabled={busy} onClick={() => dispatch('pick-tiebreak', { id })}>{title} tiebreaker</Button>)}
-            <Button kind="gold" disabled={busy} onClick={() => dispatch('share-win')}>End game · shared win</Button>
+            {!available.length && <Button kind="gold" disabled={busy} onClick={() => dispatch('draw-first-place')}>Draw for first place</Button>}
           </div>
         </>
       )}
-      {ties && !isHost && <Status>Waiting for the host to choose a tiebreaker or award a shared win.</Status>}
-      {!ties && <Button kind="gold" disabled={busy} onClick={onBack}>Back to Main Menu</Button>}
+      {ties && !isHost && <Status>Waiting for the host to settle the tie for first.</Status>}
+      {!ties && secondCandidates.length > 0 && (
+        <>
+          {chooseSecond ? (
+            isHost ? (
+              <label className="jq-picker">
+                Choose who advances from the tie for second
+                <select value={selectedSecond} disabled={busy} onChange={(event) => setSelectedSecond(event.target.value)}>
+                  <option value="" disabled>Choose a contestant</option>
+                  {secondCandidates.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </label>
+            ) : <Status>The host will pick from the contestants tied for second.</Status>
+          ) : <p><strong>{second.name}</strong> takes the second Fast Money spot.</p>}
+          {isHost ? (
+            <Button kind="gold" disabled={busy || !second}
+              onClick={() => dispatch('fm-open', chooseSecond ? { uid: second.id } : {})}>
+              Continue to Fast Money
+            </Button>
+          ) : !chooseSecond && <Status>Waiting for the host to start Fast Money.</Status>}
+        </>
+      )}
     </section>
   )
 }
@@ -563,6 +733,7 @@ export default function JeopardyMode({ onBack }) {
   const expireRequest = useRef(null)
   const buzzRequest = useRef(null)
   const game = room?.game
+  const fast = ['fast-money', 'results'].includes(game?.phase) ? game?.fastMoney : null
   const set = getJeopardySet(game?.setId)
   const round = set?.rounds[game?.roundId]
   const isHost = Boolean(uid && room?.hostId === uid)
@@ -655,6 +826,10 @@ export default function JeopardyMode({ onBack }) {
     await run(() => jeopardyHostAction(code, room, { type, ...extra }), quiet)
   }, [code, game, room, run])
 
+  const hostId = room?.hostId
+  const runId = game?.runId
+  const loadFirstFastMoneyAnswers = useCallback((key) => readFastMoneyFirstAnswers(code, hostId, runId, key), [code, hostId, runId])
+
   async function enter(event) {
     event.preventDefault()
     await run(async () => {
@@ -665,12 +840,12 @@ export default function JeopardyMode({ onBack }) {
   }
 
   async function handleBack() {
-    if (game?.phase === 'results') {
+    if (fast?.step === 'winner') {
       leaveLocal()
       onBack?.()
       return
     }
-    if (isHost && room && game?.phase !== 'results' && !window.confirm('Close this Jeopardy room for everyone?')) return
+    if (isHost && room && !window.confirm('Close this Jeopardy room for everyone?')) return
     if (isHost && room) {
       const closed = await run(async () => {
         await closeJeopardyRoom(code, room)
@@ -699,6 +874,25 @@ export default function JeopardyMode({ onBack }) {
   const final = ['final-wager', 'final-answer'].includes(game?.phase)
   const finalReview = game?.phase === 'final-review'
   const lobby = game?.phase === 'lobby'
+  const standings = ['ties', 'jeopardy-standings', 'results'].includes(game?.phase)
+  if (fast) {
+    const spectating = !isHost && !fast.finalistIds.includes(uid)
+    const blank = spectating && !['reveal', 'winner'].includes(fast.step)
+    return (
+      <main className="jq-app jq-fm-app">
+        {!blank && <div className="jq-shell">
+          {isHost && fast.step !== 'winner' && (
+            <nav className="jq-nav" aria-label="Fast Money controls">
+              <Button kind="plain" disabled={busy} onClick={handleBack}>← Close room</Button>
+            </nav>
+          )}
+          <FastMoney key={set.id + ':' + game.runId} setId={set.id} {...{ fast, players, uid, isHost, busy, dispatch, Button, Status }}
+            championId={Object.keys(game.winners || {})[0]} loadFirstAnswers={loadFirstFastMoneyAnswers} now={jeopardyNow} onExit={handleBack} />
+          {isHost && error && <p className="jq-error" role="alert">{error}</p>}
+        </div>}
+      </main>
+    )
+  }
   return (
     <main className="jq-app">
       <div className="jq-shell">
@@ -706,7 +900,7 @@ export default function JeopardyMode({ onBack }) {
           {screen !== 'home' && !code
             ? <Button kind="plain" onClick={() => { setScreen('home'); setError('') }}>← Back</Button>
             : <Button kind="plain" disabled={busy} onClick={handleBack}>
-                {game?.phase === 'results' ? '← Main menu' : code ? isHost ? '← Close room' : lobby ? '← Leave room' : '← Leave screen' : '← Main menu'}
+                {code ? isHost ? '← Close room' : lobby ? '← Leave room' : '← Leave screen' : '← Main menu'}
               </Button>}
           <Button kind="plain" aria-pressed={soundOn} onClick={toggleSound}>{soundOn ? 'Sound on' : 'Sound off'}</Button>
         </nav>
@@ -714,7 +908,7 @@ export default function JeopardyMode({ onBack }) {
           <section className="jq-landing">
             <p className="jq-eyebrow">Hosted live play</p>
             <h1>Rocket League Jeopardy</h1>
-            <p>Two boards, live buzzers, Daily Doubles, and Final Jeopardy. Play with a host who reads the clues and rules on your responses.</p>
+            <p>Play two boards with live buzzers, Daily Doubles, and Final Jeopardy. The top two contestants face off in Fast Money for the win.</p>
             <div className="jq-actions">
               <Button kind="gold" disabled={!uid} onClick={() => { setScreen('create'); setError('') }}>Create room</Button>
               <Button disabled={!uid} onClick={() => { setScreen('join'); setError('') }}>Join room</Button>
@@ -751,19 +945,23 @@ export default function JeopardyMode({ onBack }) {
                   : <p>Share the room code to invite contestants.</p>}
               </div>
               <div className="jq-box">
-                <p className="jq-eyebrow">Question set</p>
-                <h2>{isHost ? getJeopardySet(pickedSet).title : 'Hosted Jeopardy'}</h2>
-                <p>Five categories per board, plus Final Jeopardy.</p>
-                {isHost && JEOPARDY_SETS.length > 1 && <label className="jq-picker">
-                  Choose a question set
-                  <select value={pickedSet} onChange={(event) => setPickedSet(event.target.value)} disabled={busy}>
-                    {JEOPARDY_SETS.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
-                  </select>
-                </label>}
+                <p className="jq-eyebrow">Hosted Jeopardy</p>
+                <h2>{isHost ? 'Choose a game' : 'Game selection'}</h2>
+                {isHost && (
+                  <label className="jq-picker">
+                    Game set
+                    <select value={pickedSet} onChange={(event) => setPickedSet(event.target.value)} disabled={busy}>
+                      {JEOPARDY_GAME_CHOICES.map(({ id, title }) => (
+                        <option key={id} value={id}>{title}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <p>Each game includes two boards, Final Jeopardy, and Fast Money for the top two.</p>
                 {isHost
-                  ? <Button kind="gold" disabled={busy || !players.length} onClick={() => run(() => startJeopardy(code, room, pickedSet))}>Start game</Button>
+                  ? <Button kind="gold" disabled={busy || players.length < 2} onClick={() => run(() => startJeopardy(code, room, pickedSet))}>Start game</Button>
                   : <Status>Waiting for the host to start.</Status>}
-                {isHost && !players.length && <p className="jq-muted">At least one contestant needs to join.</p>}
+                {isHost && players.length < 2 && <p className="jq-muted">At least two contestants need to join.</p>}
               </div>
             </div>
           </section>
@@ -778,6 +976,7 @@ export default function JeopardyMode({ onBack }) {
               <li>A correct response earns the clue’s value. A miss subtracts the value, locks you out of that clue, and gives the remaining players a fresh 10 seconds. Passing on a regular clue costs nothing.</li>
               <li>Each board has one hidden Daily Double. The host assigns it to whoever picked the clue. Only that player can wager and answer. A wrong or missing response costs the wager.</li>
               <li>In Final Jeopardy, submit your wager and response privately with no timer. The host reveals responses one at a time, then judges them. Wagers stay private.</li>
+              <li>The top two advance to Fast Money. First place goes first and wins if Fast Money ends in a tie.</li>
             </ol>
             {isHost ? <Button kind="gold" disabled={busy || !keyData} onClick={() => dispatch('start-intro')}>Introduce categories</Button>
               : <Status>Waiting for the host.</Status>}
@@ -824,8 +1023,8 @@ export default function JeopardyMode({ onBack }) {
         {(final || finalReview) && <Scores {...{ game, players, uid }} compact />}
         {final && <FinalStage key={game.runId} {...{ game, room, code, players, uid, isHost, busy, run, dispatch }} />}
         {finalReview && <FinalReview key={game.runId} {...{ game, room, code, players, isHost, keyData, busy, dispatch }} />}
-        {['ties', 'results'].includes(game?.phase) && <Results {...{ game, players, isHost, uid, busy, dispatch }} onBack={handleBack} />}
-        {game?.scores && !overlay && !final && !finalReview && game.phase !== 'results' && game.phase !== 'ties' && <Scores {...{ game, players, uid }} />}
+        {standings && <JeopardyStandings {...{ game, players, isHost, uid, busy, dispatch }} />}
+        {game?.scores && !overlay && !final && !finalReview && !standings && <Scores {...{ game, players, uid }} />}
         {error && !overlay && <p className="jq-error" role="alert">{error}</p>}
       </div>
     </main>

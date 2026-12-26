@@ -1,6 +1,8 @@
 import { DEFAULT_JEOPARDY_SET, getJeopardyClue, getJeopardySet, roundClues } from './jeopardyBoards.js'
+import { applyFastMoneyAction } from './fastMoneyEngine.js'
 
 export const BUZZ_WINDOW_MS = 10000
+const VIDEO_START_LEAD_MS = 450
 
 export const roomPlayers = (room) => Object.values(room?.players || {})
   .sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id))
@@ -19,6 +21,23 @@ export function checkedWager(value, score) {
   return amount
 }
 
+export function parseMmrAnswer(raw) {
+  const values = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('/') : []
+  if (values.length !== 3) return null
+  const numbers = values.map((value) => {
+    const token = String(value).trim()
+    return /^(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})$/.test(token)
+      ? Number(token.replaceAll(',', '')) : NaN
+  })
+  return numbers.every(Number.isSafeInteger) ? numbers : null
+}
+
+export function closestMmrIds(review) {
+  const valid = Object.entries(review || {}).filter(([, entry]) => Number.isFinite(entry?.error))
+  const best = valid.reduce((lowest, [, entry]) => Math.min(lowest, entry.error), Infinity)
+  return valid.filter(([, entry]) => entry.error === best).map(([uid]) => uid)
+}
+
 export function makeDailyDoubles(setId = DEFAULT_JEOPARDY_SET, random = Math.random) {
   return Object.fromEntries(Object.keys(getJeopardySet(setId).rounds).map((round) => {
     const clues = roundClues(round, setId)
@@ -27,8 +46,8 @@ export function makeDailyDoubles(setId = DEFAULT_JEOPARDY_SET, random = Math.ran
 }
 
 export function makeJeopardyGame(players, runId, setId = DEFAULT_JEOPARDY_SET) {
-  if (!players.length) throw new Error('At least one contestant needs to join.')
-  if (!getJeopardySet(setId)) throw new Error('This question set is unavailable.')
+  if (players.length < 2) throw new Error('At least two contestants need to join.')
+  if (getJeopardySet(setId).id !== setId) throw new Error('This question set is unavailable.')
   return {
     phase: 'rules',
     roundId: 'normal',
@@ -50,9 +69,11 @@ export function canBuzz(game, uid) {
 }
 
 export function getRanking(game, roster) {
-  const winnerIds = new Set(Object.keys(game.winners || {}))
+  // Overall winners are recorded separately when Fast Money ends.
+  const leaders = new Set(game.jeopardyLeaderId ? [game.jeopardyLeaderId]
+    : game.phase === 'results' ? Object.keys(game.winners || {}) : [])
   const sorted = roster.filter(({ id }) => Object.hasOwn(game.scores || {}, id))
-    .map((player) => ({ ...player, score: game.scores[player.id], winner: winnerIds.has(player.id) }))
+    .map((player) => ({ ...player, score: game.scores[player.id], winner: leaders.has(player.id) }))
     .sort((a, b) => b.score - a.score || Number(b.winner) - Number(a.winner) || a.joinedAt - b.joinedAt)
   let rank = 0
   return sorted.map((player, i) => {
@@ -60,6 +81,18 @@ export function getRanking(game, roster) {
     if (!previous || previous.score !== player.score || previous.winner !== player.winner) rank = i + 1
     return { ...player, rank }
   })
+}
+
+export function needsJeopardyTiebreak(game) {
+  return game.phase === 'ties' || (game.phase === 'results' && Object.keys(game.winners || {}).length > 1)
+}
+
+export function fastMoneyQualifiers(ranking) {
+  const [first, second] = ranking
+  return {
+    first,
+    secondCandidates: second ? ranking.slice(1).filter(({ score }) => score === second.score) : [],
+  }
 }
 
 function assert(condition, message = 'That action is no longer available.') {
@@ -113,10 +146,13 @@ function concludeClue(game, action, result) {
 function finishClue(game) {
   if (!game.current.tie) return returnToBoard(game)
   const won = game.notice?.correct && game.notice.uid
+  const next = change(game, { current: null, buzz: null })
+  return won ? settleJeopardy(next, game.notice.uid) : change(next, { phase: 'ties' })
+}
+
+function settleJeopardy(game, leaderId) {
   return change(game, {
-    phase: won ? 'results' : 'ties',
-    ...(won ? { winners: { [game.notice.uid]: true } } : {}),
-    current: null, buzz: null,
+    phase: 'jeopardy-standings', jeopardyLeaderId: leaderId, tied: null, winners: null,
   })
 }
 
@@ -147,8 +183,19 @@ function finalContestants(game, players) {
 
 const finalAnswer = (entries, uid) => (typeof entries[uid]?.answer === 'string' ? entries[uid].answer : '').trim()
 
+function buildMmrReview(game, entries, rawTargets) {
+  const targets = parseMmrAnswer(rawTargets)
+  assert(targets, 'The Final Jeopardy answer is still loading. Try again.')
+  return Object.fromEntries(Object.keys(game.scores).map((uid) => {
+    const response = finalAnswer(entries, uid)
+    const guesses = parseMmrAnswer(response)
+    const error = guesses?.reduce((sum, guess, index) => sum + Math.abs(guess - targets[index]), 0)
+    return [uid, { response, ...(error != null ? { error } : {}) }]
+  }))
+}
+
 function applyAction(game, action, context) {
-  const { players, now, dailyId, dailyEntry, finalEntries = {} } = context
+  const { players, now, firstPlaceDraw, dailyId, dailyEntry, finalEntries = {} } = context
   const { current: clue } = game
   const set = getJeopardySet(game.setId)
   const contestant = (id) => Boolean(id && players.some((player) => player.id === id) && Object.hasOwn(game.scores || {}, id))
@@ -185,8 +232,15 @@ function applyAction(game, action, context) {
       assert(dailyAmount(game, dailyEntry) !== undefined, 'The Daily Double contestant has not locked in a wager.')
       return showClue(game, now)
     }
+    case 'start-video':
+      assert(game.phase === 'clue' && clue.stage === 'reading')
+      assert(getJeopardyClue(game.roundId, clue.id, game.setId)?.video, 'This clue does not have a video.')
+      return updateClue(game, { videoStartedAt: now + VIDEO_START_LEAD_MS })
     case 'open-buzz':
       assert(game.phase === 'clue' && clue.stage === 'reading')
+      assert(!getJeopardyClue(game.roundId, clue.id, game.setId)?.video ||
+        (Number.isFinite(clue.videoStartedAt) && clue.videoStartedAt <= now),
+        'Start the clip before opening the buzzers.')
       return openBuzz(game, now)
     case 'judge': {
       assert(game.phase === 'clue' && clue.stage === 'open')
@@ -244,42 +298,54 @@ function applyAction(game, action, context) {
       const response = finalContestants(game, players)[item.index + 1]
       if (response) return change(game, { finalPresentation: { step: 'hidden', index: item.index + 1, uid: response.id } })
       assert(typeof action.finalResponse === 'string' && action.finalResponse.trim(), 'The Final Jeopardy answer is still loading. Try again.')
-      return change(game, { finalPresentation: { step: 'answer' }, finalReveal: action.finalResponse })
+      const mmrReview = set.final.scoring === 'closest-sum' ? buildMmrReview(game, finalEntries, action.finalTargets) : null
+      return change(game, { finalPresentation: { step: 'answer' }, finalReveal: action.finalResponse, finalMmrReview: mmrReview })
     }
     case 'final-score': {
       assert(game.phase === 'final-review' && game.finalPresentation?.step === 'answer')
-      assert(Object.keys(game.scores).every((uid) => !finalAnswer(finalEntries, uid) || typeof game.finalRulings?.[uid] === 'boolean'),
-        'Rule on every submitted response first.')
+      const mmrFinal = set.final.scoring === 'closest-sum'
+      const closest = mmrFinal ? new Set(closestMmrIds(game.finalMmrReview)) : null
+      if (!mmrFinal) {
+        assert(Object.keys(game.scores).every((uid) => !finalAnswer(finalEntries, uid) || typeof game.finalRulings?.[uid] === 'boolean'),
+          'Rule on every submitted response first.')
+      }
       const scores = Object.fromEntries(Object.entries(game.scores).map(([uid, score]) => {
         const entry = finalEntries[uid]
         const wager = Number.isSafeInteger(entry?.wager) && entry.wager >= 0 && entry.wager <= wagerLimit(score)
           ? entry.wager : 0
-        return [uid, score + (finalAnswer(finalEntries, uid) && game.finalRulings?.[uid] === true ? wager : -wager)]
+        const correct = mmrFinal ? closest.has(uid) : Boolean(finalAnswer(finalEntries, uid) && game.finalRulings?.[uid] === true)
+        return [uid, score + (correct ? wager : -wager)]
       }))
       const top = Math.max(...Object.values(scores))
       const tied = Object.fromEntries(Object.entries(scores).filter(([, score]) => score === top).map(([uid]) => [uid, true]))
-      const singleWinner = Object.keys(tied).length === 1
-      return change(game, {
-        phase: singleWinner ? 'results' : 'ties', scores, finalApplied: true,
-        finalPresentation: null, finalRulings: null,
-        ...(singleWinner ? { winners: tied } : { tied }),
+      const leaders = Object.keys(tied)
+      const scored = change(game, {
+        scores, finalApplied: true,
+        finalPresentation: null, finalRulings: null, finalMmrReview: null,
       })
+      return leaders.length === 1 ? settleJeopardy(scored, leaders[0])
+        : change(scored, { phase: 'ties', tied, winners: null, jeopardyLeaderId: null })
     }
     case 'final-rule':
       assert(game.phase === 'final-review' && game.finalPresentation?.step === 'answer')
+      assert(set.final.scoring !== 'closest-sum', 'This clue is scored by combined MMR error.')
       assert(contestant(action.uid) && finalAnswer(finalEntries, action.uid) && typeof action.correct === 'boolean',
         'This contestant has no response to judge.')
       return change(game, { finalRulings: { ...game.finalRulings, [action.uid]: action.correct } })
     case 'pick-tiebreak':
-      assert(game.phase === 'ties' && Object.keys(game.tied || {}).length > 1)
+      assert(needsJeopardyTiebreak(game) && Object.keys(game.tied || {}).length > 1)
       assert(set.backups.some(({ id }) => id === action.id) && !game.backupsUsed?.[action.id])
       return change(game, {
         phase: 'clue', current: { id: action.id, stage: 'value', tie: true, locked: {} },
-        backupsUsed: { ...game.backupsUsed, [action.id]: true }, notice: null,
+        backupsUsed: { ...game.backupsUsed, [action.id]: true }, notice: null, winners: null,
       })
-    case 'share-win':
-      assert(game.phase === 'ties' && Object.keys(game.tied || {}).length > 1)
-      return change(game, { phase: 'results', winners: game.tied })
+    case 'draw-first-place': {
+      assert(needsJeopardyTiebreak(game) && set.backups.every(({ id }) => game.backupsUsed?.[id]),
+        'Play the available tiebreakers before drawing for first place.')
+      const tiedPlayers = players.filter(({ id }) => game.tied?.[id] === true)
+      assert(tiedPlayers.length > 1 && firstPlaceDraw >= 0 && firstPlaceDraw < 1)
+      return settleJeopardy(game, tiedPlayers[Math.floor(firstPlaceDraw * tiedPlayers.length)].id)
+    }
     default:
       throw new Error('Unknown game action.')
   }
@@ -291,5 +357,13 @@ export function applyHostAction(game, action, context) {
   if (action.type === 'end-clue' || action.type === 'choose-daily-contestant') {
     assert((game.dailyReady || null) === (context.expectedDailyReady || null), 'The wager just changed. Use the current controls.')
   }
-  return { ...applyAction(game, action, context), rev: (game.rev || 0) + 1 }
+  const next = action.type.startsWith('fm-')
+    ? applyFastMoneyAction(game, action, {
+      ...context,
+      qualification: action.type === 'fm-open' &&
+        ['jeopardy-standings', 'results'].includes(game.phase) && !needsJeopardyTiebreak(game)
+        ? fastMoneyQualifiers(getRanking(game, context.players)) : null,
+    })
+    : applyAction(game, action, context)
+  return { ...next, rev: (game.rev || 0) + 1 }
 }

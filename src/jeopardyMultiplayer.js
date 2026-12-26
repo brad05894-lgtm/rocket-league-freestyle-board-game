@@ -3,8 +3,9 @@ import { db } from './firebase'
 import {
   cleanPlayerName, initializeOnlineIdentity, normalizeRoomCode, randomRoomCode, requireOnlineIdentity,
 } from './onlineIdentity'
-import { applyHostAction, canBuzz, checkedWager, makeDailyDoubles, makeJeopardyGame, roomPlayers } from './jeopardyEngine.js'
+import { applyHostAction, canBuzz, checkedWager, makeDailyDoubles, makeJeopardyGame, parseMmrAnswer, roomPlayers } from './jeopardyEngine.js'
 import { DEFAULT_JEOPARDY_SET, getJeopardySet } from './jeopardyBoards.js'
+import { checkFastMoneySheet } from './fastMoneyEngine.js'
 
 const ROOMS = 'hostedJeopardyRooms'
 const SECRETS = 'hostedJeopardySecrets'
@@ -13,6 +14,7 @@ const DAILY_WAGERS = 'hostedJeopardyDailyWagers'
 const roomPath = (code) => ROOMS + '/' + normalizeRoomCode(code)
 const roomRef = (code) => ref(db, roomPath(code))
 const secretRef = (code) => ref(db, SECRETS + '/' + normalizeRoomCode(code))
+const fastMoneySheetsRef = (code, game) => child(secretRef(code), 'fastMoney/' + game.runId)
 const entryPath = (code, runId) => ENTRIES + '/' + normalizeRoomCode(code) + '/' + runId
 const dailyWagerPath = (code, runId, clue) => DAILY_WAGERS + '/' + normalizeRoomCode(code) + '/' + runId + '/' + clue.id + '/' + clue.chooserId
 
@@ -87,7 +89,9 @@ async function transact(reference, mutate) {
 
 export async function startJeopardy(code, room, setId = DEFAULT_JEOPARDY_SET) {
   requireHost(room)
-  if (!getJeopardySet(setId)) throw new Error('This question set is unavailable.')
+  const selected = getJeopardySet(setId)
+  if (selected.id !== setId) throw new Error('This question set is unavailable.')
+  setId = selected.id
   const runId = randomRoomCode()
   const replacement = { runId, setId, daily: makeDailyDoubles(setId) }
   const secret = await runTransaction(ref(db, SECRETS + '/' + normalizeRoomCode(code) + '/' + setId),
@@ -105,25 +109,74 @@ export async function jeopardyHostAction(code, room, action) {
   requireHost(room)
   if (!room.game) throw new Error('No active game.')
   const game = room.game
+  if (action.type.startsWith('fm-')) return fastMoneyHostAction(code, room, action)
+  const firstPlaceDraw = action.type === 'draw-first-place' ? Math.random() : undefined
   const readWager = game.current?.daily && game.current.chooserId && game.dailyReady === game.current.chooserId &&
     ['show-daily', 'judge', 'end-clue', 'expire'].includes(action.type)
   const finalUid = action.type === 'final-show-response' ? game.finalPresentation?.uid
     : action.type === 'final-rule' ? action.uid : null
-  const finalEntry = action.type === 'final-score' || finalUid ? ref(db, entryPath(code, game.runId)) : null
+  const readFinalReview = action.type === 'final-next-response' && Array.isArray(action.finalTargets)
+  const readFinalEntries = action.type === 'final-score' || readFinalReview
+  const finalEntry = readFinalEntries || finalUid ? ref(db, entryPath(code, game.runId)) : null
   const [secret, finals, daily] = await Promise.all([
     action.type === 'flip' && !game.current?.tie ? get(secretRef(code)) : null,
-    action.type === 'final-score' ? get(finalEntry)
+    readFinalEntries ? get(finalEntry)
       : finalUid ? get(child(finalEntry, 'answer/' + finalUid)) : null,
     readWager ? get(ref(db, dailyWagerPath(code, game.runId, game.current))) : null,
   ])
   if (readWager && !daily?.exists()) throw new Error('The Daily Double wager is still syncing. Try again.')
   return transact(ref(db, roomPath(code) + '/game'), (latest) =>
     applyHostAction(latest, { ...action, rev: game.rev }, {
-      players: roomPlayers(room), now: jeopardyNow(),
-      dailyId: secret?.val()?.[latest.setId || DEFAULT_JEOPARDY_SET]?.daily?.[latest.roundId],
+      players: roomPlayers(room), now: jeopardyNow(), firstPlaceDraw,
+      dailyId: dailyClueId(secret?.val(), latest),
       dailyEntry: daily?.val(), expectedDailyReady: game.dailyReady,
       finalEntries: finalUid ? { [finalUid]: { answer: finals?.val() } } : finalEntriesByPlayer(finals?.val()),
     }))
+}
+
+async function fastMoneyHostAction(code, room, action) {
+  const game = room.game
+  const fast = game.fastMoney
+  const gameRef = child(roomRef(code), 'game')
+  const send = (extra = {}, fastMoneySheets = {}) => transact(gameRef, (latest) => (
+    applyHostAction(latest, { type: action.type, rev: game.rev, ...extra }, {
+      players: roomPlayers(room), now: jeopardyNow(), fastMoneySheets,
+    })
+  ))
+  if (action.type === 'fm-open') return send({ uid: action.uid })
+  if (action.type === 'fm-save') {
+    if (game.phase !== 'fast-money' || fast?.step !== 'entry' || fast?.round !== action.round || fast?.attempt !== action.attempt) {
+      throw new Error('The round changed. Open the current score sheet.')
+    }
+    const rows = checkFastMoneySheet(action.rows)
+    // An immutable key keeps a slow or stale host save from replacing a sheet that was already locked.
+    const key = 'sheet-' + game.rev + '-' + randomRoomCode()
+    await set(child(fastMoneySheetsRef(code, game), key), rows)
+    return send({ round: action.round, attempt: action.attempt }, { [fast.round]: { key } })
+  }
+  if (action.type === 'fm-reveal' && fast?.step === 'reveal' && Number.isInteger(fast.revealAt)) {
+    const round = Math.floor((fast.revealAt % 4) / 2)
+    const key = round === 0 ? fast.firstSheet : fast.secondSheet
+    if (!key) throw new Error('The saved score sheet is missing.')
+    const question = Math.floor(fast.revealAt / 4) + 1
+    const row = await get(child(fastMoneySheetsRef(code, game), key + '/' + question))
+    return send({}, { [round]: { [question]: row.val() } })
+  }
+  return send({ attempt: action.attempt })
+}
+
+export async function readFastMoneyFirstAnswers(code, hostId, runId, key) {
+  requireHost({ hostId })
+  const rows = (await get(child(fastMoneySheetsRef(code, { runId }), key))).val()
+  if (!rows) throw new Error('The first score sheet is unavailable.')
+  return Object.fromEntries(Object.entries(rows)
+    .filter(([, row]) => typeof row?.answer === 'string')
+    .map(([number, row]) => [number, { answer: row.answer }]))
+}
+
+function dailyClueId(plan, game) {
+  const selected = plan?.[game.setId || DEFAULT_JEOPARDY_SET]
+  return (selected || (plan?.runId === game.runId ? plan : null))?.daily?.[game.roundId]
 }
 
 export async function buzzJeopardy(code, game) {
@@ -193,8 +246,15 @@ export async function submitJeopardyFinal(code, game, field, raw) {
   if (field === 'wager' && game.phase === 'final-wager') {
     value = checkedWager(raw, game.scores[uid])
   } else if (field === 'answer' && game.phase === 'final-answer') {
-    value = String(raw).trim()
-    if (!value || value.length > 80) throw new Error('Enter a response of 1–80 characters.')
+    if (getJeopardySet(game.setId)?.final.scoring === 'closest-sum') {
+      const guesses = parseMmrAnswer(raw)
+      if (!guesses) throw new Error('Enter a whole-number MMR for each playlist.')
+      // Keep the existing private answer field and its Firebase string validation.
+      value = guesses.map((guess) => guess.toLocaleString('en-US')).join(' / ')
+    } else {
+      value = String(raw).trim()
+      if (!value || value.length > 80) throw new Error('Enter a response of 1–80 characters.')
+    }
   } else {
     throw new Error('Final Jeopardy is no longer accepting that submission.')
   }

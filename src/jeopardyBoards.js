@@ -103,13 +103,116 @@ const backups = [
   { id: 'backup-border', title: 'Geography', prompt: 'These two countries share the world’s longest international land border.' },
 ]
 
-export const DEFAULT_JEOPARDY_SET = 'mogul-money-1'
-export const JEOPARDY_SETS = [
-  { id: DEFAULT_JEOPARDY_SET, title: 'Mogul Money: Game 1', rounds, final, backups },
+const gameTwoRounds = {
+  normal: {
+    title: 'Jeopardy',
+    categories: [
+      category('bonds', 'Common Bonds', 100, [
+        'Optimus, Number, Amazon',
+        'Cherry, Pipe, Time',
+        'Curry, Gun, Talcum',
+        'Birthday, Business, Meghan Markle',
+        'Sand, Shadow, Shoe',
+      ]),
+      category('anime', 'Anime Nerd', 100, [
+        'This young ninja of the Hidden Leaf Village dreams of becoming Hokage, the village’s leader.',
+        'In Death Note, this student finds a notebook that kills people whose names are written in it.',
+        'In Jujutsu Kaisen, Yuji Itadori becomes the host of this curse after swallowing one of his fingers.',
+        'Edward and Alphonse Elric seek this legendary object to restore their bodies in Fullmetal Alchemist: Brotherhood.',
+        'In Cowboy Bebop, this former police officer captains the Bebop and hunts bounties alongside Spike Spiegel.',
+      ]),
+      category('palindromes', 'Palindromes', 100, [
+        'A vehicle built or modified to compete on a motorsport track goes by this two-word name.',
+        'This detection system uses reflected radio waves to locate an object and measure how far away it is.',
+        'This is the full name of the boy sent to Camp Green Lake in Louis Sachar’s Holes.',
+        'Honda sells this compact car as a sedan and a hatchback.',
+        'This Pokémon has eight possible evolutions, including Vaporeon and Umbreon.',
+      ]),
+      category('running', 'Speed Running', 100, [
+        'This Jamaican sprinter ran the 100 meters in 9.58 seconds at the 2009 World Championships in Berlin.',
+        'The earliest recorded edition of these ancient Greek games featured a short footrace. Their modern revival includes summer and winter editions.',
+        'A standard triathlon consists of these three events, in this order.',
+        'In 1954, Roger Bannister became the first runner to finish a mile in under this many minutes.',
+        'At 3,000 meters, this track event makes runners clear 28 ordinary barriers and seven water jumps.',
+      ]),
+      {
+        id: 'mechy',
+        title: 'R U Mechy?',
+        clues: [100, 200, 300, 400, 500].map((value, index) => ({
+          id: 'mechy-' + (index + 1),
+          video: 'mechy-' + value + '.mp4',
+          prompt: 'This Rocket League mechanic or combo is shown in the clip.',
+          value,
+        })),
+      },
+    ],
+  },
+  double: {
+    title: 'Double Jeopardy',
+    categories: [
+      category('states', 'U.S. Geography', 200, [
+        'Grand Canyon National Park, including both the North Rim and the South Rim, is in this state.',
+        'This state’s capital, Juneau, sits in its southeastern panhandle.',
+        'The Mackinac Bridge connects this state’s Upper and Lower Peninsulas.',
+        'This is the only U.S. state that shares a land border with exactly one other U.S. state.',
+        'The Northwest Angle, the northernmost point of the contiguous United States, is part of this state.',
+      ]),
+      category('yo', '“YO”', 200, [
+        '“Walk the dog” is a trick performed with this spinning toy attached to a string.',
+        'Egg yolk helps emulsify oil in this creamy condiment often spread on sandwiches.',
+        'This Japanese automaker makes the Corolla, the Camry, and the Prius.',
+        'These colored wax sticks are used for drawing and coloring.',
+        'This term describes an animal at an early stage of development, before it is called a fetus in humans.',
+      ]),
+      category('double-down', 'Double Down', 200, [
+        'This nickname for miniature golf repeats the name of the stroke you use to roll the ball toward the hole.',
+        'In this call-and-response joke, the listener’s first line is “Who’s there?”',
+        'This repeated number describes a split in which both sides get exactly half.',
+        'This Hawaiian name for the dolphinfish uses the same word twice.',
+        'In Thailand, this small three-wheeled taxi typically has a roof and open sides.',
+      ]),
+      category('scramble', 'Car Scramble', 200, [
+        'C R E M',
+        'N E C F E N',
+        'K O T B U R E A',
+        'L E W F O R E W',
+        'I D O N I S I',
+      ]),
+      category('christmas', 'Christmas Time', 200, [
+        'This author published A Christmas Carol, the story of Ebenezer Scrooge, in 1843.',
+        'This bishop of Myra inspired the Dutch Sinterklaas tradition and, eventually, Santa Claus.',
+        'British and German soldiers famously stopped fighting in parts of the Western Front at Christmas in this year.',
+        'This German-born husband of Queen Victoria helped make decorated Christmas trees fashionable in Victorian Britain.',
+        'In 1843, this British civil servant, who later became the first director of the Victoria and Albert Museum, commissioned the first commercial Christmas card.',
+      ]),
+    ],
+  },
+}
+
+const gameTwoFinal = {
+  category: 'Rocket League Ranked',
+  scoring: 'closest-sum',
+  prompt: 'Using the Season 25 promotion benchmarks, give the MMR needed to reach Supersonic Legend in each ranked playlist: 1v1 Duel, 2v2 Doubles, and 3v3 Standard.',
+  fields: ['1v1 Duel', '2v2 Doubles', '3v3 Standard'],
+}
+
+const gameTwoBackups = [
+  { id: 'backup-mars', title: 'Astronomy', prompt: 'Iron-rich dust helps give this planet its nickname, the Red Planet.' },
+  { id: 'backup-ollie', title: 'Skateboarding', prompt: 'This foundational skateboard trick lifts the board without grabbing it by popping the tail and sliding the front foot up the deck.' },
+  { id: 'backup-torch', title: 'Minecraft', prompt: 'Place a stick directly below a piece of coal or charcoal in the crafting grid to make this light source.' },
 ]
 
+export const DEFAULT_JEOPARDY_SET = 'game-1'
+export const JEOPARDY_SETS = [
+  { id: DEFAULT_JEOPARDY_SET, title: 'Game 1', rounds, final, backups },
+  { id: 'game-2', title: 'Game 2', rounds: gameTwoRounds, final: gameTwoFinal, backups: gameTwoBackups },
+]
+
+export const JEOPARDY_GAME_CHOICES = JEOPARDY_SETS.map(({ id, title }) => ({ id, title }))
+
 export function getJeopardySet(setId = DEFAULT_JEOPARDY_SET) {
-  return JEOPARDY_SETS.find(({ id }) => id === setId)
+  // Game 1 was the only option in rooms created before the picker.
+  return JEOPARDY_SETS.find(({ id }) => id === setId) || JEOPARDY_SETS[0]
 }
 
 export function roundClues(roundId, setId) {
@@ -124,4 +227,8 @@ export function getJeopardyClue(roundId, id, setId) {
 
 export function jeopardyAsset(filename) {
   return (import.meta.env?.BASE_URL || '/') + 'jeopardy-cars/' + filename
+}
+
+export function jeopardyVideoAsset(filename) {
+  return (import.meta.env?.BASE_URL || '/') + 'jeopardy-clips/' + filename
 }

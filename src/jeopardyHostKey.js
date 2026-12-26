@@ -1,5 +1,7 @@
 // Loaded into the judge's view only. Do not attach normal responses or category
 // notes to the shared room state.
+import { DEFAULT_JEOPARDY_SET } from './jeopardyBoards.js'
+
 const CATEGORY_NOTES = {
   live: 'Every response contains the letters LIVE together. They can be a word by themselves or part of a longer word or title.',
   music: 'Music trivia across rap, rock, electronic music, metal, and jazz. Responses may be artists, groups, or album titles.',
@@ -49,6 +51,59 @@ const FINAL_ANSWER = {
   sourceUrl: 'https://www.rocketleague.com/news/rocket-league-birthday-double-drop-rates/',
 }
 
+const gameTwoNotes = {
+  bonds: 'Find the word that connects all three references. It can go before or after each one, and a person can point to a title associated with them.',
+  anime: 'Name the anime character or important object described. The clues use the premise or early episodes.',
+  palindromes: 'Every answer reads the same backward and forward when you ignore spaces, capitalization, and punctuation.',
+  running: 'These are clues about running and track in real life.',
+  mechy: 'Play the silent clip, then unlock the buzzers yourself. The response is the mechanic or combo shown; for a combo, listen for its parts in order.',
+  states: 'Every answer is one of the 50 U.S. states.',
+  yo: 'Every answer contains Y-O in that order, even inside a longer word.',
+  'double-down': 'Every answer repeats a word or part of a word.',
+  scramble: 'Unscramble the letters to name a Rocket League car body. Use every letter once. Spaces and capitalization don’t matter.',
+  christmas: 'These clues cover the people, events, and traditions behind Christmas history.',
+}
+
+const gameTwoAnswers = {
+  bonds: [
+    'Prime (Optimus Prime, prime number, Amazon Prime)',
+    'Bomb (cherry bomb, pipe bomb, time bomb)',
+    'Powder (curry powder, gunpowder, talcum powder)',
+    'Suit (birthday suit, business suit, Suits)',
+    'Box (sandbox, shadow box, shoebox)',
+  ],
+  anime: ['Naruto Uzumaki (Naruto)', 'Light Yagami (Light)', 'Ryomen Sukuna (Sukuna)', 'The Philosopher’s Stone', 'Jet Black'],
+  palindromes: ['Race car', 'Radar', 'Stanley Yelnats (with or without “IV”)', 'Civic (Honda Civic is acceptable)', 'Eevee'],
+  running: ['Usain Bolt', 'The Olympic Games (the Olympics)', 'Swimming, cycling, running — in that order', 'Four minutes', 'Steeplechase'],
+  mechy: [
+    'Air dribble',
+    'Rapid resets (rapid flip resets)',
+    'Ceiling stall → Musty → Psycho',
+    'Ceiling pogo → Air dribble → Musty → Arsenal reset → Musty',
+    'Evample reset → Musty',
+  ],
+  states: ['Arizona', 'Alaska', 'Michigan', 'Maine', 'Minnesota'],
+  yo: ['Yo-yo', 'Mayonnaise (mayo)', 'Toyota', 'Crayons (Crayola crayons counts)', 'Embryo'],
+  'double-down': ['Putt-putt', 'Knock-knock joke', 'Fifty-fifty', 'Mahi-mahi', 'Tuk-tuk'],
+  scramble: ['Merc', 'Fennec', 'Breakout', 'Werewolf', 'Insidio'],
+  christmas: ['Charles Dickens (Dickens)', 'Saint Nicholas (St. Nick)', '1914', 'Prince Albert (Albert)', 'Sir Henry Cole (Henry Cole)'],
+}
+
 export const HOST_KEYS = {
-  'mogul-money-1': { CATEGORY_NOTES, HOST_ANSWERS, FINAL_ANSWER },
+  [DEFAULT_JEOPARDY_SET]: { CATEGORY_NOTES, HOST_ANSWERS, FINAL_ANSWER },
+  'game-2': {
+    CATEGORY_NOTES: gameTwoNotes,
+    HOST_ANSWERS: {
+      ...Object.fromEntries(Object.entries(gameTwoAnswers).flatMap(([id, answers]) =>
+        answers.map((response, index) => [id + '-' + (index + 1), { response }]))),
+      'backup-mars': { response: 'Mars' },
+      'backup-ollie': { response: 'An ollie' },
+      'backup-torch': { response: 'A torch' },
+    },
+    FINAL_ANSWER: {
+      response: '1v1: 1,355 MMR · 2v2: 1,875 MMR · 3v3: 1,875 MMR',
+      targets: [1355, 1875, 1875],
+      sourceUrl: 'https://outputlag.com/guides/rocket-league-ranks/',
+    },
+  },
 }
