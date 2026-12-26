@@ -252,9 +252,11 @@ export default function FastMoney({
         {timed ? <h1>{finalist === round ? 'Listen to the host' : 'Wait your turn'}</h1>
           : step === 'ready' ? <h1>{finalist === round ? 'Get ready' : 'Wait your turn'}</h1>
             : <h1>Taking a breather</h1>}
-        {step === 'ready' && finalist !== round && <Status>Deafen until the host calls you back.</Status>}
-        {round === 1 && finalist === 0 && timed && <Status>Stay deafened until the host calls everyone back.</Status>}
-        {['buffer', 'entry'].includes(step) && <Status>Waiting for the host to continue.</Status>}
+        {['ready', 'running', 'buffer'].includes(step) && finalist !== round && <Status>Stay deafened until the board tells you to undeafen.</Status>}
+        {step === 'entry' && finalist !== round && (
+          <p className="jq-fm-voice-cue" role="status"><strong>You can undeafen now.</strong></p>
+        )}
+        {['buffer', 'entry'].includes(step) && finalist === round && <Status>Waiting for the host to continue.</Status>}
       </section>
     )
   }

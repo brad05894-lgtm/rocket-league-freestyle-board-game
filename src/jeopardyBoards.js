@@ -140,7 +140,7 @@ const gameTwoRounds = {
         title: 'R U Mechy?',
         clues: [100, 200, 300, 400, 500].map((value, index) => ({
           id: 'mechy-' + (index + 1),
-          video: 'mechy-' + value + '.mp4',
+          video: 'mechy-' + value + '-mobile.mp4',
           prompt: 'This Rocket League mechanic or combo is shown in the clip.',
           value,
         })),
@@ -175,7 +175,7 @@ const gameTwoRounds = {
         'C R E M',
         'N E C F E N',
         'K O T B U R E A',
-        'L E W F O R E W',
+        'C F O H A S T K E R',
         'I D O N I S I',
       ]),
       category('christmas', 'Christmas Time', 200, [

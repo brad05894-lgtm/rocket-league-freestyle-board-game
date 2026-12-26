@@ -31,6 +31,10 @@ export function fastMoneyTotals(fast) {
     Object.values(fast.shown?.[round] || {}).reduce((total, item) => total + (item?.points ?? 0), 0))
 }
 
+export function makeFastMoney(finalistIds) {
+  return { step: 'rules', finalistIds, round: 0, attempt: 0 }
+}
+
 function check(condition, message = 'That Fast Money action is no longer available.') {
   if (!condition) throw new Error(message)
 }
@@ -70,7 +74,7 @@ export function applyFastMoneyAction(game, action, { now, qualification, fastMon
     check(needsPicker ? secondCandidates.some(({ id }) => id === secondId) : action.uid == null,
       needsPicker ? 'Choose someone tied for second place.' : 'Second place already qualified for Fast Money.')
     return {
-      ...go({ step: 'rules', finalistIds: [first.id, secondId], round: 0, attempt: 0 }),
+      ...go(makeFastMoney([first.id, secondId])),
       jeopardyLeaderId: first.id,
     }
   }

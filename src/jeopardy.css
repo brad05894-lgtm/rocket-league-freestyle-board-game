@@ -38,6 +38,41 @@
   margin-bottom: clamp(1rem, 3vh, 2rem);
 }
 .jq-nav--under-stage { visibility: hidden; }
+.jq-nav-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .45rem; }
+.jq-shortcuts { position: relative; z-index: 2; text-align: left; }
+.jq-shortcuts summary {
+  display: flex;
+  align-items: center;
+  gap: .32rem;
+  min-height: 44px;
+  padding: .4rem .6rem;
+  border: 1px solid #8e72b5;
+  border-radius: .6rem;
+  background: #171334;
+  font-size: .88rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+.jq-shortcuts summary::-webkit-details-marker { display: none; }
+.jq-shortcuts-list {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + .28rem);
+  display: grid;
+  gap: .25rem;
+  width: min(13rem, calc(100vw - 2.25rem));
+  padding: .35rem;
+  border: 1px solid #8e72b5;
+  border-radius: .7rem;
+  background: #14102d;
+  box-shadow: 0 .5rem 1rem #0008;
+}
+.jq-shortcuts-list .jq-button { justify-content: flex-start; font-size: .9rem; }
+.jq-stage .jq-shortcuts--clue {
+  position: absolute;
+  inset-block-start: max(.5rem, env(safe-area-inset-top));
+  inset-inline-end: max(.6rem, env(safe-area-inset-right));
+}
 .jq-eyebrow {
   color: var(--jq-gold);
   font-size: .8rem;
@@ -227,6 +262,7 @@
   padding: max(.68rem, env(safe-area-inset-top)) max(.76rem, env(safe-area-inset-right))
     max(.8rem, env(safe-area-inset-bottom)) max(.76rem, env(safe-area-inset-left));
 }
+.jq-stage--host { padding-block-start: max(3.4rem, calc(env(safe-area-inset-top) + 3.1rem)); }
 .jq-stage[data-stage=value] {
   transform-origin: center;
   animation: jq-tile-zoom 430ms cubic-bezier(.16,.8,.18,1) both;
@@ -266,7 +302,7 @@
 .jq-resolution { max-width: 59rem; min-height: min(45svh, 28rem); animation: jq-category-in 280ms ease-out both; }
 .jq-resolution h1 { font-family: Georgia, serif; font-size: clamp(1.45rem, 4.15vw, 3.55rem); line-height: 1.22; text-wrap: balance; }
 .jq-clue-face--visual { animation: none; }
-.jq-clue-face--video { min-height: 0; }
+.jq-clue-face--video { min-height: 0; animation: none; }
 .jq-mechy { display: grid; justify-items: center; gap: .4rem; width: min(100%, 90svh, 48rem); }
 .jq-mechy-screen {
   position: relative;
@@ -285,8 +321,8 @@
   place-items: center;
   background: radial-gradient(ellipse at top, #3f2c66, #0d132b);
   color: var(--jq-gold);
+  font-weight: 750;
 }
-.jq-mechy-wait span { font-size: clamp(2rem, 8vw, 5rem); }
 .jq-clue-controls { display: grid; gap: .5rem; width: 100%; justify-items: center; align-content: center; }
 .jq-car-photo {
   display: block;
@@ -311,6 +347,7 @@
   font-variant-numeric: tabular-nums;
 }
 .jq-timer--elapsed { color: #ffc5c5; border-color: #f5969e; }
+.jq-clock-actions { gap: .65rem; }
 .jq-app .jq-final-clue { font-family: Georgia, serif; font-size: clamp(1.43rem, 4vw, 2.65rem); color: #fff8e4; }
 .jq-final-card {
   width: 100%;

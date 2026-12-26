@@ -4,7 +4,7 @@ import FastMoney from './FastMoney.jsx'
 import {
   DEFAULT_JEOPARDY_SET, JEOPARDY_GAME_CHOICES, getJeopardySet, getJeopardyClue, jeopardyAsset, jeopardyVideoAsset,
 } from './jeopardyBoards.js'
-import { canBuzz, closestMmrIds, fastMoneyQualifiers, getRanking, needsJeopardyTiebreak, points, roomPlayers, wagerLimit } from './jeopardyEngine.js'
+import { canBuzz, closestMmrIds, fastMoneyQualifiers, getRanking, jeopardySkipOptions, needsJeopardyTiebreak, points, roomPlayers, wagerLimit } from './jeopardyEngine.js'
 import {
   buzzJeopardy, closeJeopardyRoom, createJeopardyRoom, jeopardyHostAction, jeopardyNow,
   joinJeopardyRoom, leaveJeopardyLobby, listenToDailyWager, listenToFinalReview, listenToJeopardyRoom, listenToOwnFinal, readFastMoneyFirstAnswers, startJeopardy,
@@ -41,6 +41,25 @@ function Button({ children, kind = 'primary', ...props }) {
 
 function Status({ children }) {
   return <p className="jq-status" role="status">{children}</p>
+}
+
+function HostShortcuts({ game, busy, dispatch, inClue = false }) {
+  const menuRef = useRef(null)
+  const options = jeopardySkipOptions(game)
+  if (!options.length) return null
+  return (
+    <details className={'jq-shortcuts' + (inClue ? ' jq-shortcuts--clue' : '')} ref={menuRef}>
+      <summary>Skip to <span aria-hidden="true">▾</span></summary>
+      <div className="jq-shortcuts-list">
+        {options.map(({ id, label }) => (
+          <Button key={id} kind="plain" disabled={busy} onClick={() => {
+            if (menuRef.current) menuRef.current.open = false
+            dispatch('skip-stage', { destination: id })
+          }}>{label}</Button>
+        ))}
+      </div>
+    </details>
+  )
 }
 
 function Scores({ game, players, uid, compact = false }) {
@@ -142,23 +161,13 @@ function HostAnswer({ response }) {
   )
 }
 
-async function playSyncedClip(video, startedAt) {
-  if (!video) return
-  video.muted = true
-  const position = Math.max(0, (jeopardyNow() - startedAt) / 1000)
-  if (Number.isFinite(video.duration)) {
-    if (position >= video.duration) {
-      video.pause()
-      video.currentTime = video.duration
-      return
-    }
-    if (Math.abs(video.currentTime - position) > .12) video.currentTime = position
-  }
-  await video.play()
-}
-
 function MechyClip({ file, startedAt }) {
   const videoRef = useRef(null)
+  const landedAt = useRef(jeopardyNow())
+  const [retry, setRetry] = useState(0)
+  const [ready, setReady] = useState(false)
+  const [buffering, setBuffering] = useState(false)
+  const [shownAt, setShownAt] = useState(null)
   const [blockedAt, setBlockedAt] = useState(null)
   const [failed, setFailed] = useState(false)
   const hasStarted = Number.isFinite(startedAt)
@@ -166,43 +175,65 @@ function MechyClip({ file, startedAt }) {
   useEffect(() => {
     const video = videoRef.current
     if (!hasStarted || !video) return undefined
-    let timer
     let active = true
-    const sync = () => {
-      clearTimeout(timer)
-      const delay = startedAt - jeopardyNow()
-      if (delay > 0) {
-        video.pause()
-        timer = setTimeout(sync, delay)
+    video.pause()
+    const start = () => {
+      // Only seek to catch up when opening/reloading a clue mid-clip. Let an already open
+      // device that needed to buffer play from the start without repeatedly seeking.
+      const joinedLate = landedAt.current > startedAt + 1500
+      const position = joinedLate && Number.isFinite(video.duration)
+        ? Math.min(video.duration, Math.max(0, (jeopardyNow() - startedAt) / 1000)) : 0
+      video.muted = true
+      if (Math.abs(video.currentTime - position) > .1) video.currentTime = position
+      if (position >= video.duration) {
+        setShownAt(startedAt)
+        setBuffering(false)
         return
       }
-      playSyncedClip(video, startedAt)
-        .then(() => { if (active) setBlockedAt(null) })
-        .catch(() => { if (active) setBlockedAt(startedAt) })
+      // Some mobile browsers ignore preload. Request play so they can buffer on demand.
+      if (video.readyState < 3) setBuffering(true)
+      video.play().catch((error) => {
+        if (!active || error.name === 'AbortError') return
+        if (error.name === 'NotAllowedError') setBlockedAt(startedAt)
+        else setFailed(true)
+      })
     }
-    const onVisible = () => { if (!document.hidden) sync() }
-    video.addEventListener('loadedmetadata', sync)
-    document.addEventListener('visibilitychange', onVisible)
-    sync()
+    const timer = setTimeout(start, Math.max(0, startedAt - jeopardyNow()))
     return () => {
       active = false
       clearTimeout(timer)
-      video.removeEventListener('loadedmetadata', sync)
-      document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [hasStarted, startedAt])
+  }, [hasStarted, startedAt, retry])
+
+  const onPlaying = () => {
+    setShownAt(startedAt)
+    setBlockedAt(null)
+    setBuffering(false)
+  }
+  const cover = shownAt !== startedAt || !hasStarted || buffering || failed
+  const message = failed ? 'Clip couldn’t load' : !hasStarted
+    ? (ready ? 'Ready to play' : 'Loading clip…')
+    : blockedAt === startedAt ? 'Tap below to play' : buffering ? 'Buffering clip…' : 'Starting clip…'
 
   return (
     <div className="jq-mechy">
       <div className="jq-mechy-screen">
-        <video ref={videoRef} src={jeopardyVideoAsset(file)} muted playsInline preload="auto"
+        <video key={retry} ref={videoRef} src={jeopardyVideoAsset(file)} muted playsInline preload="auto"
+          disablePictureInPicture onCanPlay={() => setReady(true)} onPlaying={onPlaying}
+          onWaiting={() => { if (hasStarted) setBuffering(true) }}
           aria-label="Silent Rocket League gameplay clue" onError={() => setFailed(true)} />
-        {!hasStarted && <div className="jq-mechy-wait" aria-hidden="true"><span>▶</span></div>}
+        {cover && <div className="jq-mechy-wait" role="status">{message}</div>}
       </div>
-      {failed ? <p className="jq-error" role="alert">This clip couldn’t load on this device.</p>
+      {failed ? <Button kind="plain" onClick={() => {
+        setFailed(false)
+        setReady(false)
+        setBuffering(false)
+        setShownAt(null)
+        setBlockedAt(null)
+        setRetry((value) => value + 1)
+      }}>Reload clip on this device</Button>
         : hasStarted && blockedAt === startedAt && (
-          <Button kind="plain" onClick={() => playSyncedClip(videoRef.current, startedAt)
-            .then(() => setBlockedAt(null)).catch(() => setBlockedAt(startedAt))}>
+          <Button kind="plain" onClick={() => videoRef.current?.play().catch(() => setFailed(true))}>
             Play clip on this device
           </Button>
         )}
@@ -214,7 +245,7 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
   const current = game.current
   const clue = getJeopardyClue(game.roundId, current.id, game.setId)
   const overlayRef = useRef(null)
-  const [elapsedWindow, setElapsedWindow] = useState(null)
+  const [elapsedClock, setElapsedClock] = useState(null)
   const [wagerView, setWagerView] = useState(null)
   const [wagerError, setWagerError] = useState('')
   const official = isHost ? keyData?.HOST_ANSWERS[current.id] : undefined
@@ -227,7 +258,8 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
   const [readyClipStart, setReadyClipStart] = useState(null)
   const daily = current.daily
   const pending = current.tie ? 'Tiebreaker' : points(clue.value)
-  const elapsed = current.window != null && elapsedWindow === current.window
+  const clockKey = current.window + ':' + current.deadline
+  const elapsed = elapsedClock === clockKey || (Number.isFinite(current.deadline) && current.deadline <= jeopardyNow())
   const wagerLocked = Boolean(game.dailyReady || game.dailyWager)
   const wagerId = game.runId + ':' + current.id + ':' + current.chooserId
   const showPrivateWager = daily && current.chooserId && game.dailyReady && (isHost || isChooser)
@@ -269,7 +301,7 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
     if (isHost && !busy && allowResolution) dispatch('expire', { ...(photo ? { photo } : {}), buzzWindow: current.window }, true)
   }, [allowResolution, busy, current.window, dispatch, isHost, photo])
   const requestEnd = () => dispatch('end-clue', { ...(photo ? { photo } : {}), buzzWindow: current.window ?? null })
-  const markElapsed = useCallback(() => setElapsedWindow(current.window), [current.window])
+  const markElapsed = useCallback(() => setElapsedClock(clockKey), [clockKey])
 
   const face = stage === 'reading' || stage === 'open'
   let message = ''
@@ -296,8 +328,9 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
     ? playerName(players, game.notice.uid) + ' got it right.'
     : daily && game.notice?.uid ? playerName(players, game.notice.uid) + ' lost the wager.' : 'No correct response.'
   return (
-    <article ref={overlayRef} className={'jq-stage' + (daily ? ' jq-stage--daily' : '')}
+    <article ref={overlayRef} className={'jq-stage' + (daily ? ' jq-stage--daily' : '') + (isHost ? ' jq-stage--host' : '')}
       data-stage={stage} aria-label={stage === 'value' ? 'Selected clue' : 'Jeopardy clue'}>
+      {isHost && <HostShortcuts {...{ game, busy, dispatch }} inClue />}
       <div className="jq-stage-inner">
         <div className="jq-stage-top">
           <span className="jq-eyebrow">{clue.category || clue.title}</span>
@@ -346,7 +379,13 @@ function ClueStage({ code, game, players, uid, isHost, busy, error, keyData, dis
             <div className="jq-clue-controls">
               <Status>{message}</Status>
               {game.notice?.correct === false && !buzzed && <p className="jq-result-note">{playerName(players, game.notice.uid)} missed{game.notice.delta ? ' · ' + points(game.notice.delta) : ''}.</p>}
-              {stage === 'open' && !buzzed && <Countdown key={current.window} deadline={current.deadline} onExpire={onExpire} onElapsed={markElapsed} />}
+              {stage === 'open' && !buzzed && (
+                <div className="jq-actions jq-clock-actions">
+                  <Countdown key={current.window} deadline={current.deadline} onExpire={onExpire} onElapsed={markElapsed} />
+                  {isHost && <Button kind="gold" disabled={busy || elapsed}
+                    onClick={() => dispatch('add-buzz-time', { buzzWindow: current.window })}>+10 Seconds</Button>}
+                </div>
+              )}
               {!isHost && stage === 'open' && !buzzed && canBuzz(game, uid) && (
                 <Button kind="buzz" disabled={busy || elapsed} onClick={onBuzz}>Buzz in</Button>
               )}
@@ -427,10 +466,21 @@ function FinalReview({ game, room, code, players, isHost, keyData, busy, dispatc
           <>
             <div className="jq-final-card" key="intro">
               <h1>Responses locked</h1>
-              <p>Responses will be revealed one at a time. Wagers stay private.</p>
+              <p>The official answer comes first. Then responses are revealed one at a time. Wagers stay private.</p>
             </div>
-            {isHost ? <Button kind="gold" disabled={busy} onClick={() => dispatch('final-begin-reveal')}>Start reveal</Button>
+            {isHost ? <Button kind="gold" disabled={busy || !official}
+              onClick={() => dispatch('final-begin-reveal', { finalResponse: official.response })}>Reveal final answer</Button>
               : <Status>Waiting for the host.</Status>}
+          </>
+        )}
+        {step === 'answer-first' && (
+          <>
+            <div className="jq-final-card jq-final-card--answer" key="answer-first">
+              <p className="jq-eyebrow">The answer</p>
+              <h1>{game.finalReveal}</h1>
+            </div>
+            {isHost ? <Button kind="gold" disabled={busy} onClick={() => dispatch('final-start-responses')}>Start contestant reveals</Button>
+              : <Status>Waiting for the host to reveal the responses.</Status>}
           </>
         )}
         {['hidden', 'shown'].includes(step) && (
@@ -449,7 +499,7 @@ function FinalReview({ game, room, code, players, isHost, keyData, busy, dispatc
                     finalResponse: official?.response,
                     ...(mmrFinal ? { finalTargets: official?.targets } : {}),
                   })}>
-                  {index + 1 < finalists.length ? 'Next contestant' : 'Show final answer'}
+                  {index + 1 < finalists.length ? 'Next contestant' : game.finalReveal ? 'Review responses' : 'Show final answer'}
                 </Button>
               : <Status>Waiting for the host.</Status>}
           </>
@@ -816,14 +866,16 @@ export default function JeopardyMode({ onBack }) {
   }, [])
 
   const dispatch = useCallback(async (type, extra = {}, quiet = false) => {
-    const key = type === 'expire' ? game?.runId + '-' + extra.buzzWindow : null
+    const key = type === 'expire' ? [game?.runId, extra.buzzWindow, game?.current?.deadline].join('-') : null
     if (key && (expireRequest.current === key || actionBusy.current)) return
     if (key) expireRequest.current = key
     if (key && (game?.current?.window !== extra.buzzWindow || game.buzz)) {
       expireRequest.current = null
       return
     }
-    await run(() => jeopardyHostAction(code, room, { type, ...extra }), quiet)
+    const success = await run(() => jeopardyHostAction(code, room, { type, ...extra }), quiet)
+    if (key && !success && expireRequest.current === key) expireRequest.current = null
+    return success
   }, [code, game, room, run])
 
   const hostId = room?.hostId
@@ -902,7 +954,10 @@ export default function JeopardyMode({ onBack }) {
             : <Button kind="plain" disabled={busy} onClick={handleBack}>
                 {code ? isHost ? '← Close room' : lobby ? '← Leave room' : '← Leave screen' : '← Main menu'}
               </Button>}
-          <Button kind="plain" aria-pressed={soundOn} onClick={toggleSound}>{soundOn ? 'Sound on' : 'Sound off'}</Button>
+          <div className="jq-nav-actions">
+            <Button kind="plain" aria-pressed={soundOn} onClick={toggleSound}>{soundOn ? 'Sound on' : 'Sound off'}</Button>
+            {isHost && !overlay && <HostShortcuts {...{ game, busy, dispatch }} />}
+          </div>
         </nav>
         {!code && screen === 'home' && (
           <section className="jq-landing">

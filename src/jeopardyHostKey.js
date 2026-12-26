@@ -85,7 +85,7 @@ const gameTwoAnswers = {
   states: ['Arizona', 'Alaska', 'Michigan', 'Maine', 'Minnesota'],
   yo: ['Yo-yo', 'Mayonnaise (mayo)', 'Toyota', 'Crayons (Crayola crayons counts)', 'Embryo'],
   'double-down': ['Putt-putt', 'Knock-knock joke', 'Fifty-fifty', 'Mahi-mahi', 'Tuk-tuk'],
-  scramble: ['Merc', 'Fennec', 'Breakout', 'Werewolf', 'Insidio'],
+  scramble: ['Merc', 'Fennec', 'Breakout', 'Aftershock', 'Insidio'],
   christmas: ['Charles Dickens (Dickens)', 'Saint Nicholas (St. Nick)', '1914', 'Prince Albert (Albert)', 'Sir Henry Cole (Henry Cole)'],
 }
 

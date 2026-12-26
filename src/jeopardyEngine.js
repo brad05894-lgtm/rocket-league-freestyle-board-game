@@ -1,8 +1,8 @@
 import { DEFAULT_JEOPARDY_SET, getJeopardyClue, getJeopardySet, roundClues } from './jeopardyBoards.js'
-import { applyFastMoneyAction } from './fastMoneyEngine.js'
+import { applyFastMoneyAction, makeFastMoney } from './fastMoneyEngine.js'
 
 export const BUZZ_WINDOW_MS = 10000
-const VIDEO_START_LEAD_MS = 450
+const VIDEO_START_LEAD_MS = 650
 
 export const roomPlayers = (room) => Object.values(room?.players || {})
   .sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id))
@@ -95,6 +95,19 @@ export function fastMoneyQualifiers(ranking) {
   }
 }
 
+const SHORTCUT_PHASES = ['rules', 'intro', 'board', 'clue', 'round-complete', 'final-wager',
+  'final-answer', 'final-review', 'ties', 'jeopardy-standings']
+
+export function jeopardySkipOptions(game) {
+  if (!game || game.fastMoney || !SHORTCUT_PHASES.includes(game.phase)) return []
+  const onBoard = ['rules', 'intro', 'board', 'clue', 'round-complete'].includes(game.phase) && !game.current?.tie
+  return [
+    ...(onBoard && game.roundId === 'normal' ? [{ id: 'double', label: 'Skip to Round 2' }] : []),
+    ...(onBoard ? [{ id: 'final', label: 'Skip to Final Jeopardy' }] : []),
+    { id: 'fast-money', label: 'Skip to Fast Money' },
+  ]
+}
+
 function assert(condition, message = 'That action is no longer available.') {
   if (!condition) throw new Error(message)
 }
@@ -181,6 +194,23 @@ function finalContestants(game, players) {
   return getRanking(game, players).reverse()
 }
 
+function skipJeopardyPhase(game, destination, players) {
+  assert(jeopardySkipOptions(game).some(({ id }) => id === destination),
+    'That Jeopardy shortcut is no longer available.')
+  const next = change(game, {
+    current: null, buzz: null, dailyWager: null, dailyReady: null, notice: null,
+    used: null, introIndex: null, finalPresentation: null, finalMmrReview: null, finalRulings: null,
+  })
+  if (destination === 'double') return change(next, { phase: 'intro', roundId: 'double', introIndex: 0 })
+  if (destination === 'final') return change(next, { phase: 'final-wager' })
+  const finalists = getRanking(game, players).slice(0, 2).map(({ id }) => id)
+  assert(finalists.length === 2, 'Fast Money needs two contestants.')
+  return change(next, {
+    phase: 'fast-money', jeopardyLeaderId: finalists[0], fastMoney: makeFastMoney(finalists),
+    tied: null, winners: null,
+  })
+}
+
 const finalAnswer = (entries, uid) => (typeof entries[uid]?.answer === 'string' ? entries[uid].answer : '').trim()
 
 function buildMmrReview(game, entries, rawTargets) {
@@ -200,6 +230,8 @@ function applyAction(game, action, context) {
   const set = getJeopardySet(game.setId)
   const contestant = (id) => Boolean(id && players.some((player) => player.id === id) && Object.hasOwn(game.scores || {}, id))
   switch (action.type) {
+    case 'skip-stage':
+      return skipJeopardyPhase(game, action.destination, players)
     case 'start-intro':
       assert(game.phase === 'rules')
       return change(game, { phase: 'intro', introIndex: 0 })
@@ -242,6 +274,11 @@ function applyAction(game, action, context) {
         (Number.isFinite(clue.videoStartedAt) && clue.videoStartedAt <= now),
         'Start the clip before opening the buzzers.')
       return openBuzz(game, now)
+    case 'add-buzz-time':
+      assert(game.phase === 'clue' && clue.stage === 'open' && !liveBuzz(game) &&
+        action.buzzWindow === clue.window && Number.isFinite(clue.deadline) && now < clue.deadline,
+        'The buzzer clock is no longer running.')
+      return updateClue(game, { deadline: clue.deadline + BUZZ_WINDOW_MS })
     case 'judge': {
       assert(game.phase === 'clue' && clue.stage === 'open')
       const uid = liveBuzz(game)
@@ -280,6 +317,11 @@ function applyAction(game, action, context) {
       return change(game, { phase: 'final-review', finalPresentation: { step: 'intro' }, finalRulings: null })
     case 'final-begin-reveal': {
       assert(game.phase === 'final-review' && (!game.finalPresentation || game.finalPresentation.step === 'intro'))
+      assert(typeof action.finalResponse === 'string' && action.finalResponse.trim(), 'The Final Jeopardy answer is still loading. Try again.')
+      return change(game, { finalPresentation: { step: 'answer-first' }, finalReveal: action.finalResponse })
+    }
+    case 'final-start-responses': {
+      assert(game.phase === 'final-review' && game.finalPresentation?.step === 'answer-first' && game.finalReveal)
       const first = finalContestants(game, players)[0]
       assert(first, 'There are no contestants to reveal.')
       return change(game, { finalPresentation: { step: 'hidden', index: 0, uid: first.id } })
@@ -297,9 +339,11 @@ function applyAction(game, action, context) {
       assert(game.phase === 'final-review' && item?.step === 'shown')
       const response = finalContestants(game, players)[item.index + 1]
       if (response) return change(game, { finalPresentation: { step: 'hidden', index: item.index + 1, uid: response.id } })
-      assert(typeof action.finalResponse === 'string' && action.finalResponse.trim(), 'The Final Jeopardy answer is still loading. Try again.')
+      // Rooms already halfway through a reveal when updated may not have shown the answer yet.
+      const finalReveal = game.finalReveal || action.finalResponse
+      assert(typeof finalReveal === 'string' && finalReveal.trim(), 'The Final Jeopardy answer is still loading. Try again.')
       const mmrReview = set.final.scoring === 'closest-sum' ? buildMmrReview(game, finalEntries, action.finalTargets) : null
-      return change(game, { finalPresentation: { step: 'answer' }, finalReveal: action.finalResponse, finalMmrReview: mmrReview })
+      return change(game, { finalPresentation: { step: 'answer' }, finalReveal, finalMmrReview: mmrReview })
     }
     case 'final-score': {
       assert(game.phase === 'final-review' && game.finalPresentation?.step === 'answer')

@@ -12,6 +12,13 @@
   text-align: left;
   padding-inline-start: 1.55rem;
 }
+.jq-fm-app .jq-fm-voice-cue {
+  padding: .65rem 1rem;
+  border: 1px solid #79c9a6;
+  border-radius: .7rem;
+  background: #114236;
+  color: #f1fff6;
+}
 .jq-fm-timer {
   font-size: clamp(2rem, 10svh, 4.25rem);
   font-weight: 850;
