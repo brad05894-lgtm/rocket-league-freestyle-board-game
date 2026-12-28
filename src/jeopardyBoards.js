@@ -128,12 +128,13 @@ const gameTwoRounds = {
         'Honda sells this compact car as a sedan and a hatchback.',
         'This Pokémon has eight possible evolutions, including Vaporeon and Umbreon.',
       ]),
-      category('running', 'Speed Running', 100, [
-        'This Jamaican sprinter ran the 100 meters in 9.58 seconds at the 2009 World Championships in Berlin.',
-        'The earliest recorded edition of these ancient Greek games featured a short footrace. Their modern revival includes summer and winter editions.',
-        'A standard triathlon consists of these three events, in this order.',
-        'In 1954, Roger Bannister became the first runner to finish a mile in under this many minutes.',
-        'At 3,000 meters, this track event makes runners clear 28 ordinary barriers and seven water jumps.',
+      // Keep the published tile IDs so room progress and Daily Doubles still resolve.
+      category('running', 'Plato or Platinum?', 100, [
+        '“I know that I know nothing.”',
+        '“Money trees is the perfect place for shade.”',
+        '“How you gonna win when you ain’t right within?”',
+        '“If you gaze long into an abyss, the abyss also gazes into you.”',
+        '“One must imagine Sisyphus happy.”',
       ]),
       {
         id: 'mechy',

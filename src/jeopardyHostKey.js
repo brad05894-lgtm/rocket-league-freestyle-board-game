@@ -55,7 +55,7 @@ const gameTwoNotes = {
   bonds: 'Find the word that connects all three references. It can go before or after each one, and a person can point to a title associated with them.',
   anime: 'Name the anime character or important object described. The clues use the premise or early episodes.',
   palindromes: 'Every answer reads the same backward and forward when you ignore spaces, capitalization, and punctuation.',
-  running: 'These are clues about running and track in real life.',
+  running: 'Name the philosopher or music artist behind each quote. The song or book title isn’t required.',
   mechy: 'Play the silent clip, then unlock the buzzers yourself. The response is the mechanic or combo shown; for a combo, listen for its parts in order.',
   states: 'Every answer is one of the 50 U.S. states.',
   yo: 'Every answer contains Y-O in that order, even inside a longer word.',
@@ -74,7 +74,13 @@ const gameTwoAnswers = {
   ],
   anime: ['Naruto Uzumaki (Naruto)', 'Light Yagami (Light)', 'Ryomen Sukuna (Sukuna)', 'The Philosopher’s Stone', 'Jet Black'],
   palindromes: ['Race car', 'Radar', 'Stanley Yelnats (with or without “IV”)', 'Civic (Honda Civic is acceptable)', 'Eevee'],
-  running: ['Usain Bolt', 'The Olympic Games (the Olympics)', 'Swimming, cycling, running — in that order', 'Four minutes', 'Steeplechase'],
+  running: [
+    'Socrates — a traditional paraphrase of his words in Plato’s Apology',
+    'Kendrick Lamar (Kendrick) — “Money Trees”',
+    'Lauryn Hill — “Doo Wop (That Thing)”',
+    'Friedrich Nietzsche (Nietzsche) — Beyond Good and Evil',
+    'Albert Camus (Camus) — The Myth of Sisyphus',
+  ],
   mechy: [
     'Air dribble',
     'Rapid resets (rapid flip resets)',
