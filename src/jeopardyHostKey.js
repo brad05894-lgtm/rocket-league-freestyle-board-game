@@ -1,6 +1,6 @@
 // Loaded into the judge's view only. Do not attach normal responses or category
 // notes to the shared room state.
-import { DEFAULT_JEOPARDY_SET } from './jeopardyBoards.js'
+import { DEFAULT_JEOPARDY_SET, GAME_ONE_HALF_SET } from './jeopardyBoards.js'
 
 const CATEGORY_NOTES = {
   live: 'Every response contains the letters LIVE together. They can be a word by themselves or part of a longer word or title.',
@@ -51,6 +51,30 @@ const FINAL_ANSWER = {
   sourceUrl: 'https://www.rocketleague.com/news/rocket-league-birthday-double-drop-rates/',
 }
 
+const gameOneHalfNotes = Object.fromEntries(Object.entries(CATEGORY_NOTES).map(([id, note]) =>
+  id === 'philosophy' ? ['states', 'Every answer is one of the 50 U.S. states.'] : [id, note]))
+
+const gameOneHalfAnswers = {
+  live: ['Delivery (pizza delivery)', 'Liver', 'Liverpool (Liverpool FC)', 'Live and Let Die', 'Gulliver’s Travels'],
+  music: ['Drake', 'Linkin Park', 'Frank Ocean', 'Skrillex', 'A Tribe Called Quest'],
+  pros: ['GarrettG (Garrett Gordon)', 'M0nkey M00n (Monkey Moon)', 'Kaydop', 'Vatira', 'Deevo'],
+  sub: ['Subtitles', 'Subscribe', 'Subwoofer (subwoofer speaker)', 'Sublimation', 'The Subspace Emissary (Subspace Emissary)'],
+  words: ['Coal', 'Goat', 'Glare', 'Eagle', 'Regulate'],
+  before: [
+    'Spider-Man: No Way Home Run — Spider-Man: No Way Home + Home run',
+    'The Last of U.S. Open — The Last of Us + U.S. Open (accept “The Last of Us Open”)',
+    'Rocket League of Nations — Rocket League + League of Nations',
+    'Super Mario Party Animals — Super Mario Party + Party Animals',
+    'The Legend of Zelda: Breath of the Wild West — Breath of the Wild + Wild West (series name optional)',
+  ],
+  cum: ['Cucumber', 'Documentary (documentary film)', 'Accumulate', 'Cumulus clouds (cumulus)', 'Circumvent'],
+  science: ['Oxygen', 'Weight (gravitational force)', 'Isotopes', 'Boyle’s law', 'Volt (V)'],
+  states: ['California', 'Texas', 'Arkansas', 'Montana', 'Kentucky'],
+  cars: ['Fennec', 'Nissan Skyline (Skyline; Nissan Skyline GT-R R34)', 'Scarab', 'Mantis', 'Masamune'],
+}
+
+const GAME_ONE_HALF_CAR_PHOTOS = ['unveil-h6.png', 'unveil-a8.png', 'unveil-t4.png', 'unveil-r1.png', 'unveil-c5.png']
+
 const gameTwoNotes = {
   bonds: 'Find the word that connects all three references. It can go before or after each one, and a person can point to a title associated with them.',
   anime: 'Name the anime character or important object described. The clues use the premise or early episodes.',
@@ -97,6 +121,23 @@ const gameTwoAnswers = {
 
 export const HOST_KEYS = {
   [DEFAULT_JEOPARDY_SET]: { CATEGORY_NOTES, HOST_ANSWERS, FINAL_ANSWER },
+  [GAME_ONE_HALF_SET]: {
+    CATEGORY_NOTES: gameOneHalfNotes,
+    HOST_ANSWERS: {
+      ...Object.fromEntries(Object.entries(gameOneHalfAnswers).flatMap(([id, answers]) =>
+        answers.map((response, index) => [id + '-' + (index + 1), {
+          response,
+          ...(id === 'cars' ? { image: GAME_ONE_HALF_CAR_PHOTOS[index] } : {}),
+        }]))),
+      'backup-stronghold': { response: 'A stronghold' },
+      'backup-mohs': { response: 'The Mohs scale' },
+      'backup-michigan': { response: 'Lake Michigan' },
+    },
+    FINAL_ANSWER: {
+      response: 'Core 707',
+      sourceUrl: 'https://www.rocketleague.com/news/dropshot-new-game-mode-march-22',
+    },
+  },
   'game-2': {
     CATEGORY_NOTES: gameTwoNotes,
     HOST_ANSWERS: {

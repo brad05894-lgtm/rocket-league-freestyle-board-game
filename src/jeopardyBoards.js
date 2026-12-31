@@ -103,6 +103,104 @@ const backups = [
   { id: 'backup-border', title: 'Geography', prompt: 'These two countries share the world’s longest international land border.' },
 ]
 
+const gameOneHalfRounds = {
+  normal: {
+    title: 'Jeopardy',
+    categories: [
+      category('live', 'Live Broadcast', 100, [
+        'This is the service you choose when you want a pizza brought to your door instead of picking it up.',
+        'This organ produces bile and breaks down most of the alcohol you drink.',
+        'Known as the Reds, this Premier League club plays its home matches at Anfield.',
+        'Paul McCartney and Wings performed the title song for this 1973 Bond film, Roger Moore’s first as 007.',
+        'In this Jonathan Swift satire, a ship’s surgeon travels to Lilliput and later to a land ruled by intelligent horses.',
+      ]),
+      category('music', 'Music Nerd', 100, [
+        'This Canadian rapper included “Hotline Bling” on his 2016 album Views.',
+        'This band recorded “In the End” and “Crawling” for its debut album Hybrid Theory.',
+        'This R&B singer opened his 2016 album Blonde with “Nikes.”',
+        'This electronic producer put “Rumble,” a collaboration with Fred again.. and Flowdan, on Quest for Fire.',
+        'This hip-hop group recorded “Scenario” with Leaders of the New School for its 1991 album The Low End Theory.',
+      ]),
+      category('pros', 'Rocket League Pros', 100, [
+        'This longtime NRG player won his first RLCS world title alongside jstn. and Turbopolsa in Madrid in 2019.',
+        'This Team BDS player won the 2022 RLCS World Championship with Extra and Seikoo.',
+        'This French player won RLCS world titles with Gale Force and Dignitas before earning a third with Renault Vitality.',
+        'This French player teamed with Joyo and rise. on Moist Esports to win the 2022 Spring Major in London.',
+        'This Season 3 World Championship MVP won the final with Remkoe and Turbopolsa as part of Northern Gaming.',
+      ]),
+      category('sub', 'Subathon', 100, [
+        'These lines of text let you read translated dialogue while a movie plays in its original language.',
+        'This button on a YouTube channel adds that channel to the list of creators you follow.',
+        'In a home theater, this speaker is built to handle the deepest bass.',
+        'This process turns solid dry ice directly into gas without going through a liquid phase.',
+        'This is the name of the adventure mode in Super Smash Bros. Brawl, where giant bombs pull pieces of the world into another dimension.',
+      ]),
+      category('words', 'Words in Rocket League', 100, [
+        'This black fossil fuel traditionally supplies a snowman’s eyes.',
+        'In Minecraft, this mountain mob can drop a horn when it rams certain hard blocks.',
+        'This five-letter word means either an angry look or harsh light that makes a screen hard to read.',
+        'In golf, this bird’s name is also the score for completing a hole two strokes under par.',
+        'This eight-letter verb means to keep a quantity within set limits, as a thermostat does to room temperature.',
+      ]),
+    ],
+  },
+  double: {
+    title: 'Double Jeopardy',
+    categories: [
+      category('before', 'Before and After', 200, [
+        'The Marvel movie in which three versions of Peter Parker meet each other meets the baseball hit that lets a batter circle all the bases.',
+        'The Naughty Dog game following Joel and Ellie meets the tennis Grand Slam held in Queens, New York.',
+        'Psyonix’s car soccer game meets the international organization set up after World War I to preserve peace.',
+        'The 2018 Nintendo Switch board game that introduced Partner Party meets the multiplayer brawler where floppy dogs, cats, and other creatures fight in physics-based arenas.',
+        'The 2017 Zelda adventure where Link wakes from a hundred-year sleep meets the nickname for the American frontier in gunslinger movies.',
+      ]),
+      category('cum', 'Cum in Me', 200, [
+        'This crisp green vegetable is the usual starting point for dill pickles.',
+        'This kind of nonfiction film tells a true story using material like interviews and archival footage.',
+        'This verb describes what unread messages do as they build up over time.',
+        'These puffy clouds with flat bases often look like cotton balls on a fair-weather day.',
+        'This verb means to find a way around a rule or an obstacle.',
+      ]),
+      category('science', 'Chemistry and Physical Science', 200, [
+        'Rust forms when iron reacts with water and this element in the air.',
+        'This quantity, measured in newtons, is the gravitational force acting on an object.',
+        'Atoms of the same element with different numbers of neutrons are examples of these.',
+        'This law says a fixed amount of gas has pressure inversely proportional to its volume at constant temperature.',
+        'This SI unit of electric potential equals one joule per coulomb.',
+      ]),
+      category('states', 'U.S. Geography', 200, [
+        'Yosemite National Park and the city of San Diego are both in this state.',
+        'El Paso and Big Bend National Park are both in this state.',
+        'This state is home to Hot Springs National Park and has its capital at Little Rock.',
+        'In this state, Glacier National Park’s Going-to-the-Sun Road crosses the Continental Divide at Logan Pass.',
+        'A bend in the Mississippi River cuts off a small part of this state near New Madrid, Missouri. To get to that piece by road, you have to drive through Tennessee.',
+      ]),
+      {
+        id: 'cars',
+        title: 'Guess That Rocket League Car!',
+        clues: [200, 400, 600, 800, 1000].map((value, index) => ({
+          id: 'cars-' + (index + 1),
+          visual: 'shape-15-' + value + '.webp',
+          prompt: 'This Rocket League car body is shown in silhouette.',
+          value,
+        })),
+      },
+    ],
+  },
+}
+
+const gameOneHalfFinal = {
+  category: 'Rocket League by the Numbers',
+  scoring: 'correct',
+  prompt: 'When Dropshot debuted in 2017, a fully charged ball could damage up to 19 floor panels in a single hit on this hexagonal arena.',
+}
+
+const gameOneHalfBackups = [
+  { id: 'backup-stronghold', title: 'Minecraft', prompt: 'A thrown Eye of Ender leads you to this structure containing an End portal.' },
+  { id: 'backup-mohs', title: 'Physical Science', prompt: 'This scale measures mineral hardness from talc at 1 to diamond at 10.' },
+  { id: 'backup-michigan', title: 'Great Lakes', prompt: 'This is the only Great Lake completely within the United States.' },
+]
+
 const gameTwoRounds = {
   normal: {
     title: 'Jeopardy',
@@ -204,8 +302,10 @@ const gameTwoBackups = [
 ]
 
 export const DEFAULT_JEOPARDY_SET = 'game-1'
+export const GAME_ONE_HALF_SET = 'game-1-5'
 export const JEOPARDY_SETS = [
   { id: DEFAULT_JEOPARDY_SET, title: 'Game 1', rounds, final, backups },
+  { id: GAME_ONE_HALF_SET, title: 'Game 1.5', rounds: gameOneHalfRounds, final: gameOneHalfFinal, backups: gameOneHalfBackups },
   { id: 'game-2', title: 'Game 2', rounds: gameTwoRounds, final: gameTwoFinal, backups: gameTwoBackups },
 ]
 
